@@ -1,0 +1,127 @@
+.plugins {
+  max-width: 1120px;
+  margin: 0 auto;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.plugins header, .plugins .pl-title, .plugins .pl-actions, .plugins h2 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.plugins header { margin: 6px 0 22px; flex-wrap: wrap; }
+.plugins h1 { font-family: inherit; font-weight: 600; line-height: 1.25; margin: 0; }
+.plugins h2 { margin: 0; font-size: 17px; color: var(--text); }
+.plugins h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.plugins small {
+  font-weight: 500;
+  font-size: 12px;
+  color: var(--primary-dark);
+  background: #eaf4ef;
+  padding: 3px 9px;
+  border-radius: 8px;
+}
+.plugins p {
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-muted);
+  margin: 5px 0 0;
+}
+.plugins a, .plugins .pl-link { color: var(--primary-dark); text-decoration: none; font-weight: 550; }
+.plugins a:hover, .plugins .pl-link:hover { text-decoration: underline; }
+.plugins a:focus-visible, .plugins button:focus-visible, .plugins summary:focus-visible, .plugins textarea:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+}
+.plugins .pl-columns {
+  display: grid;
+  gap: 20px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+}
+.plugins .pl-stack { display: grid; gap: 20px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.plugins section {
+  padding: 22px;
+  background: var(--surface);
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  min-width: 0;
+}
+.plugins article { border-top: 1px solid var(--border); margin-top: 16px; padding-top: 15px; }
+.plugins .pl-toggle {
+  padding: 4px 0;
+  flex: 0 0 38px;
+  border-radius: 12px;
+  background: transparent;
+}
+.plugins .pl-toggle span {
+  display: block;
+  background: #939b96;
+  border-radius: 12px;
+  padding: 3px;
+}
+.plugins .pl-toggle span::before {
+  display: block;
+  content: "";
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+}
+.plugins .pl-toggle[aria-checked=true] span { background: var(--primary); }
+.plugins .pl-toggle[aria-checked=true] span::before { transform: translateX(16px); }
+.plugins .pl-toggle:hover span { filter: brightness(.91); }
+.plugins .pl-actions { justify-content: flex-start; flex-wrap: wrap; margin-top: 14px; }
+.plugins button { font-size: 13px; border-radius: 9px; }
+.plugins .pl-link { padding: 7px 3px; background: transparent; }
+.plugins .pl-danger { color: var(--danger); }
+.plugins summary { cursor: pointer; color: var(--primary); font-size: 13px; margin-top: 8px; }
+.plugins code, .plugins textarea { font: 12px/1.65 ui-monospace, Menlo, monospace; }
+.plugins code { overflow-wrap: anywhere; color: var(--primary-dark); white-space: pre-wrap; }
+.plugins textarea { display: block; background: #fafbf9; margin-top: 14px; padding: 12px; border-radius: 10px; }
+.plugins .pl-help { margin: 12px 0 18px; }
+.plugins .pl-fields, .plugins .pl-preview {
+  background: #f5f7f4;
+  border-radius: 10px;
+  padding: 14px;
+  margin-top: 12px;
+  font-size: 12px;
+}
+.plugins .pl-fields > div { margin-top: 10px; }
+.plugins .pl-fields p { margin-top: 0; }
+.plugins .pl-sequence { padding-left: 21px; font-size: 13px; }
+.plugins .pl-sequence li { margin: 10px 0; }
+.plugins .pl-sequence li::marker { color: var(--primary); font-weight: 600; }
+.plugins .pl-sequence code { display: block; }
+.plugins .pl-notice, .plugins .pl-warning, .plugins .error {
+  padding: 10px 14px;
+  margin: 10px 0 14px;
+  border-radius: 9px;
+  background: #e4f1eb;
+  color: var(--primary-dark);
+  font-size: 13px;
+}
+.plugins .pl-warning { color: var(--warn); background: #fff1df; }
+.plugins .error { color: var(--danger); background: #f8e8e5; }
+.plugins .error button { margin-left: 10px; }
+
+@container (max-width: 730px) {
+  .plugins .pl-columns { grid-template-columns: minmax(0, 1fr); }
+  .plugins section { padding: 16px; }
+}
+
+.plugins #model-skills { scroll-margin-top: 20px; }
+.plugins #model-skills pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit; font-size: 13px; line-height: 1.75;
+  margin: 12px 0;
+  padding: 12px;
+  border-radius: 9px;
+  color: var(--text);
+  background: #f5f7f4;
+}
+.plugins #model-skills .pl-preview pre { background: var(--surface); }
+.plugins header p a { text-decoration: underline; text-underline-offset: 3px; }

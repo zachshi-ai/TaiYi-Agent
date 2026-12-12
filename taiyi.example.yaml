@@ -55,8 +55,8 @@ operating_mode: balanced
 #   api_key: null            # Leave empty for a local service
 #
 #   provider: openai_compat  # DeepSeek / 智谱 / Moonshot / OpenAI / SiliconFlow / …
-#   base_url: https://api.deepseek.com/v1
-#   model: deepseek-chat
+#   base_url: https://api.deepseek.com
+#   model: deepseek-flash
 #   api_key_env: MY_MODEL_KEY  # set the variable in the service process
 #
 # Requires the [live] extra:  pip install -e ".[live]"   (adds httpx)

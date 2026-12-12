@@ -349,15 +349,30 @@ fieldset .route { flex: 1 1 190px; }
 @media (max-width: 1060px) {
   .service-selects { display: grid; grid-template-columns: auto minmax(0, 1fr); }
 }
+
+.sidebar .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; margin: 6px 8px 23px; }
+.sidebar .brand small { display: inline; margin-left: 5px; font-weight: 500; letter-spacing: .15em; }
+.sidebar nav { display: flex; flex-direction: column; gap: 5px; }
+.sidebar .navlink { display: flex; align-items: center; gap: 12px; padding: 11px 14px; white-space: nowrap; }
+.sidebar .navlink.active { color: #155948; background: #e0eee6; font-weight: 600; }
+.sidebar .navlink:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+@media (min-width: 721px) {
+  .sidebar { position: sticky; top: 0; height: 100vh; overflow-y: auto; }
+  .sidebar .navlink:nth-child(3) { margin-top: 18px; }
+  .sidebar .navlink:last-child { margin-top: 18px; }
+}
+@media (max-width: 960px) and (min-width: 721px) {
+  .app { grid-template-columns: 175px minmax(0, 1fr); }
+  .sidebar { padding: 20px 9px; }
+  .main { padding: 24px; }
+}
 @media (max-width: 720px) {
   .app { grid-template-rows: auto 1fr; }
-  .sidebar {
-    display: grid;
-    grid-template-columns: repeat(5, auto);
-    align-items: center;
-    padding: 12px;
-  }
-  .sidebar .brand { grid-column: 1 / 5; margin-bottom: 8px; }
-  .sidebar .navlink { grid-row: 2; font-size: 12px; text-align: center; padding: 9px 2px; }
-  .sidebar .signout { grid-area: 1 / 5; font-size: 12px; margin: 0; padding: 6px; }
+  .sidebar { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: 12px; align-items: center; }
+  .sidebar .brand { margin: 0 0 6px 3px; font-size: 18px; }
+  .sidebar .brand svg { width: 28px; height: 28px; }
+  .sidebar nav { grid-column: 1/-1; flex-direction: row; overflow-x: auto; padding-bottom: 3px; }
+  .sidebar .navlink { font-size: 13px; padding: 7px 10px; gap: 5px; }
+  .sidebar .navlink svg { display: none; }
+  .sidebar .signout { grid-area: 1 / 2; font-size: 12px; margin: 0; padding: 6px; }
 }

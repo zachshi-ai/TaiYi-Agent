@@ -6,6 +6,7 @@ Install Playwright in the test environment and run 'playwright install chromium'
 from __future__ import annotations
 
 import os
+import zipfile
 import secrets
 import tempfile
 import threading
@@ -17,6 +18,85 @@ from playwright.sync_api import Page, expect, sync_playwright
 from taiyi.cli import bundled_ui
 from taiyi.gateway import AuthPolicy, GatewayApp, build_gateway
 from taiyi.gateway.server import make_server
+
+
+def workbench(page: Page) -> None:
+    def click(name):
+        page.get_by_role("button", name=name, exact=True).click()
+
+    def navigate(name):
+        page.get_by_role("link", name=name, exact=True).click()
+
+    def download(name):
+        with page.expect_download(timeout=8000) as pending:
+            click(name)
+        assert pending.value.failure() is None
+        return pending.value.path()
+
+    expect(page.get_by_role("heading", name="工作台", exact=True)).to_be_visible()
+    expect(page.get_by_role("link", name="配置模型 Agent")).to_be_visible()
+    if os.getenv("DESK_CAPTURE"):
+        page.screenshot(path="/tmp/desk-home.png")
+    click("费用示例")
+    click("开始执行")
+    expect(page.get_by_role("status")).to_contain_text("已完成")
+    expect(page.locator(".dk-task td").filter(has_text="1600")).to_be_visible()
+    data = download("下载 清洗结果-01.csv").read_text(encoding="utf-8-sig")
+    assert data.count("市场,设计,900") == 1 and "研发,测试,350" in data
+    with zipfile.ZipFile(download("导出 Excel 清洗结果-01.csv")) as workbook:
+        assert "物料" in workbook.read("xl/worksheets/sheet1.xml").decode()
+    with zipfile.ZipFile(download("导出 Word 数据分析.md")) as document:
+        assert "1600" in document.read("word/document.xml").decode()
+    if os.getenv("DESK_CAPTURE"):
+        page.screenshot(path="/tmp/desk-table.png", full_page=True)
+    page.reload()
+    click("继续处理")
+    page.get_by_label("选择工具").select_option("search")
+    page.get_by_label("任务描述").fill("云服务")
+    click("开始执行")
+    expect(page.locator(".dk-task .dk-prose")).to_contain_text("研发,云服务,1250")
+    click("删除记录")
+    click("确认删除")
+    expect(page.get_by_role("button", name="会议示例")).to_be_visible()
+
+    navigate("插件")
+    expect(page.get_by_role("heading", name="插件管理")).to_be_visible()
+    click("填入示例")
+    click("预览步骤")
+    click("确认安装")
+    switch = page.get_by_role("switch", name="会议核查")
+    expect(switch).to_be_checked()
+    switch.click()
+    expect(switch).not_to_be_checked()
+    page.reload()
+    expect(switch).not_to_be_checked()
+    switch.click()
+    expect(switch).to_be_checked()
+    click("预览技能示例")
+    click("确认安装技能")
+    skill = page.get_by_role("switch", name="技能 meeting-review")
+    expect(skill).to_be_checked()
+    page.reload()
+    expect(skill).to_be_checked()
+    if os.getenv("DESK_CAPTURE"):
+        page.screenshot(path="/tmp/desk-plugins.png")
+    page.set_viewport_size({"width": 375, "height": 750})
+    assert page.evaluate("document.documentElement.scrollWidth <= 375")
+    navigate("工作台")
+    page.get_by_label("选择文件").set_input_files({
+        "name": "本周发布.md", "mimeType": "text/markdown",
+        "buffer": "# 发布\n张三负责周五前提交清单。".encode(),
+    })
+    page.get_by_label("选择工具").select_option("meeting-kit")
+    click("开始执行")
+    expect(page.get_by_role("status")).to_contain_text("已完成")
+    result = download("下载 meeting-kit.md").read_text(encoding="utf-8")
+    assert "张三" in result and "周五" in result and "本周发布.md" in result
+    assert page.evaluate("document.documentElement.scrollWidth <= 375")
+    if os.getenv("DESK_CAPTURE"):
+        page.screenshot(path="/tmp/desk-mobile.png", full_page=True)
+    page.set_viewport_size({"width": 1280, "height": 780})
+    navigate("对话")
 
 
 def exercise(page: Page, url: str, token: str, path: Path) -> None:
@@ -35,6 +115,7 @@ def exercise(page: Page, url: str, token: str, path: Path) -> None:
     assert not page.evaluate("sessionStorage.getItem('taiyi_token')")
     field.fill(token)
     field.press("Enter")
+    workbench(page)
     expect(page.get_by_role("heading", name="对话 / 任务")).to_be_visible()
     page.reload()
     expect(page.locator(".mode-switch .active")).to_contain_text("效率")
@@ -64,7 +145,9 @@ def exercise(page: Page, url: str, token: str, path: Path) -> None:
     page.reload()
     expect(page.locator("#mode")).to_have_value("quality")
     expect(page.get_by_text("efficiency", exact=True)).to_be_visible()
-    page.locator("#provider").select_option("openai_compat")
+    page.get_by_role("button", name="填入 DeepSeek 配置").click()
+    expect(page.locator("#url")).to_have_value("https://api.deepseek.com")
+    expect(page.locator("#model")).to_have_value("deepseek-flash")
     page.fill("#url", "https://example.org/v1")
     page.fill("#key", "test-only")
     page.fill("#url", "https://example.com/v1")

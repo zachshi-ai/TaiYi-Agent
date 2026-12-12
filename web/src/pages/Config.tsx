@@ -10,11 +10,11 @@ export default function Config({ config, onReload }: Props) {
   return (
     <div>
       <h1>配置</h1>
-      <p className="subtitle">修改文件后需重启太一。环境变量和启动参数会覆盖文件中的对应设置。</p>
+      <p className="subtitle">保存配置后需退出并重启太一。环境变量和启动参数会覆盖文件中的对应设置。</p>
       <section className="card">
         <h2 style={{ marginTop: 0 }}>当前运行状态</h2>
         <div className="row">
-          <span className="badge">{config.executor === "mock" ? "模拟执行" : "真实执行"}</span>
+          <span className="badge">对话工具 · {config.executor === "mock" ? "模拟执行" : "真实执行"}</span>
           <span className="badge">{config.runtime_mode}</span>
           <span className="badge">{config.operating_mode}</span>
           <span className="badge">{config.provider}</span>
@@ -92,6 +92,15 @@ function ModelForm({ initial, path, onReload }: {
     setClearKey(false);
   };
 
+  const useDeepSeek = () => {
+    setDraft({ ...draft, provider: "openai_compat", base_url: "https://api.deepseek.com",
+      model: "deepseek-flash", quality_model: "", balanced_model: "", efficiency_model: "" });
+    setApiKey("");
+    setClearKey(false);
+    setError("");
+    setMessage("已填入 DeepSeek 默认地址和模型。请核对密钥和模型设置，保存后重启生效。");
+  };
+
   const submit = async (action: "save" | "test") => {
     if (pending) return;
     setPending(action);
@@ -142,13 +151,15 @@ function ModelForm({ initial, path, onReload }: {
       <h2 style={{ marginTop: 0 }}>配置文件</h2>
       <p className="subtitle">{path}</p>
       <fieldset disabled={!!pending} onChange={() => { setMessage(""); setError(""); }}>
-        <div className="row service-selects">
-          <label htmlFor="runtime">运行方式</label>
+        <p>工作台的「模型 Agent」使用下方的模型服务和默认模型。可保留对话工具的模拟执行设置。</p>
+        {!managed && <button type="button" className="secondary" onClick={useDeepSeek}>填入 DeepSeek 配置</button>}
+        <div className="row service-selects" style={{ marginTop: 16 }}>
+          <label htmlFor="runtime">对话运行方式</label>
           <select id="runtime" value={draft.runtime_mode} onChange={e => setDraft({ ...draft, runtime_mode: e.target.value })}>
             <option value="agent">Agent（ReAct）</option>
             <option value="workflow">工作流（一次规划）</option>
           </select>
-          <label htmlFor="mode">默认策略</label>
+          <label htmlFor="mode">对话策略</label>
           <select id="mode" value={draft.operating_mode}
             onChange={e => setDraft({ ...draft, operating_mode: e.target.value as Settings["operating_mode"] })}>
             <option value="quality">质量优先</option>
@@ -169,7 +180,7 @@ function ModelForm({ initial, path, onReload }: {
             <div className="row">
               <label htmlFor="url">服务地址</label>
               <input id="url" type="text" value={draft.base_url || ""} disabled={managed}
-                placeholder={needsKey ? "https://api.deepseek.com/v1" : "http://localhost:11434/v1"}
+                placeholder={needsKey ? "https://api.deepseek.com" : "http://localhost:11434/v1"}
                 onChange={e => {
                   setDraft({ ...draft, base_url: e.target.value });
                   setApiKey("");
@@ -179,7 +190,7 @@ function ModelForm({ initial, path, onReload }: {
             <div className="row">
               <label htmlFor="model">默认模型</label>
               <input id="model" type="text" value={draft.model || ""}
-                placeholder={needsKey ? "deepseek-chat" : "qwen2.5:7b"}
+                placeholder={needsKey ? "deepseek-flash" : "qwen2.5:7b"}
                 onChange={e => setDraft({ ...draft, model: e.target.value })} />
             </div>
             {needsKey && !managed && (

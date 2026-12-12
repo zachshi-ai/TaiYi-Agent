@@ -39,7 +39,7 @@ export interface GatewayConfig extends ModelSettings {
   saved: (ModelSettings & { api_key_managed: boolean }) | null;
 }
 
-async function req(path: string, opts: RequestInit = {}, token = getToken()): Promise<any> {
+export async function req(path: string, opts: RequestInit = {}, token = getToken()): Promise<any> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(opts.headers as Record<string, string>),
