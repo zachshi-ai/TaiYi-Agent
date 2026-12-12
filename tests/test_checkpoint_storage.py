@@ -139,3 +139,23 @@ def test_unsupported_directory_sync_does_not_disable_file_sync(tmp_path, monkeyp
         _record(store)
         assert len(synced) == 2  # event stream and checkpoint
         assert store.load("task-1")["context"]["task_id"] == "task-1"
+
+
+def test_atomic_publication_during_open_reads_current_checkpoint(tmp_path, monkeypatch):
+    store = RunStore(tmp_path)
+    ctx = _record(store)
+    opened = os.open
+    replaced = False
+
+    def publish_after_open(path, flags, *args, **kwargs):
+        nonlocal replaced
+        fd = opened(path, flags, *args, **kwargs)
+        if path == "checkpoint.json" and not replaced:
+            replaced = True
+            store.record(ctx, RunPhase.PARSING, "start_parsing")
+            assert os.fstat(fd).st_nlink == 0
+        return fd
+
+    monkeypatch.setattr(os, "open", publish_after_open)
+    data = store.load(ctx.task_id)
+    assert replaced and data["context"]["phase"] == RunPhase.PARSING.value

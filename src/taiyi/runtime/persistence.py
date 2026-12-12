@@ -338,15 +338,22 @@ class RunStore:
     def _load(runs: int, task_id: str) -> dict[str, Any]:
         with _directory(task_id, parent=runs) as task:
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-            fd = os.open("checkpoint.json", flags, dir_fd=task)
-            with os.fdopen(fd, "r", encoding="utf-8") as handle:
-                _check_file(os.fstat(fd))
-                try:
-                    data = json.load(handle)
-                    RunStore._validate_checkpoint(data, task_id)
-                except (ValueError, RecursionError, OverflowError):
-                    raise CheckpointIncompatibleError("malformed checkpoint") from None
-                return data
+            # A concurrent finalization can atomically replace the checkpoint
+            # between open and fstat. Reopen by name, never trust an unlinked
+            # descriptor or weaken the regular-file / no-hard-links invariant.
+            for attempt in range(4):
+                fd = os.open("checkpoint.json", flags, dir_fd=task)
+                with os.fdopen(fd, "r", encoding="utf-8") as handle:
+                    info = os.fstat(fd)
+                    if info.st_nlink == 0 and stat.S_ISREG(info.st_mode) and attempt < 3:
+                        continue
+                    _check_file(info)
+                    try:
+                        data = json.load(handle)
+                        RunStore._validate_checkpoint(data, task_id)
+                    except (ValueError, RecursionError, OverflowError):
+                        raise CheckpointIncompatibleError("malformed checkpoint") from None
+                    return data
 
     @staticmethod
     def _validate_checkpoint(data: dict[str, Any], task_id: str) -> None:
