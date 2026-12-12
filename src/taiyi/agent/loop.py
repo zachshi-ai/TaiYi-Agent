@@ -418,11 +418,10 @@ class AgentRuntime:
         """
         if self.approvals is None:
             raise RuntimeError("no approval store configured")
-        pending = self.approvals.get(approval_id)
+        pending = self.approvals.claim(approval_id)
         if pending is None:
             raise KeyError(f"unknown approval: {approval_id}")
         ctx: TaskContext = pending.ctx
-        self.approvals.remove(approval_id)
 
         if not approve:
             ctx.touch(TaskState.REJECTED)

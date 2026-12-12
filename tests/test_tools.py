@@ -155,3 +155,12 @@ def test_identity_override_produces_no_commit(tmp_path):
     assert ctx.state is TaskState.REJECTED
     # The commit step was denied before execution: the repo has no commits.
     assert _git(repo, "rev-parse", "HEAD").returncode != 0
+
+
+def test_screening_a_url_is_not_fetching_it(tmp_path):
+    guard = SSRFGuard(resolver=lambda host: ["8.8.8.8"])
+    result = SandboxExecutor(tmp_path, ssrf_guard=guard).execute(
+        PlanStep("http:get", ["https://public.example/"])
+    )
+    assert not result.ok
+    assert "deferred" in result.output

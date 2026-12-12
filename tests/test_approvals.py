@@ -100,3 +100,26 @@ def test_gateway_approval_flow():
     # And it is gone from the pending list.
     _, listing2 = app.handle("GET", "/v1/approvals", {}, "")
     assert listing2["pending"] == []
+
+
+def test_concurrent_approval_is_consumed_once():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    rt = runtime()
+    ctx = rt.run("帮我生成上周周报", "ops.report")
+    approval_id = ctx.approval_id
+    barrier = Barrier(8)
+
+    def approve(_):
+        barrier.wait(timeout=10)
+        try:
+            return rt.resume(approval_id, approve=True).state
+        except KeyError:
+            return None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        outcomes = list(pool.map(approve, range(8)))
+    assert outcomes.count(TaskState.SIMULATED) == 1
+    assert outcomes.count(None) == 7
+    assert [s.step.tool for s in ctx.executed_steps].count("notify:feishu") == 1

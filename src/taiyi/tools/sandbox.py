@@ -14,16 +14,15 @@ Two shell backends:
                      and the only one available off macOS).
   * ``sandbox_exec`` — wraps each command in macOS ``sandbox-exec`` with a
                      deny-all profile that whitelists only sandbox-dir writes,
-                     system-binary reads, and TMPDIR. This is real OS-level
+                     system-binary reads, and a workspace-local TMPDIR. This is real OS-level
                      isolation: a command that tries to write outside the sandbox
                      or reach the network is refused by the kernel, not by a
-                     fragile denylist. Falls back to ``local`` off macOS.
+                     fragile denylist. Refuses startup if unavailable.
 ``sandbox_exec`` uses Apple's deprecated-but-still-shipping ``sandbox-exec``; it
 is a pragmatic single-machine defense, not a hardened multi-tenant boundary.
 """
 from __future__ import annotations
 
-import os
 import platform
 import shlex
 import shutil
@@ -50,21 +49,22 @@ class SandboxExecutor:
         timeout: float = 30.0,
         backend: str = "local",
     ):
+        self.check_backend(backend)
         self.sandbox = Path(sandbox).resolve()
         self.sandbox.mkdir(parents=True, exist_ok=True)
         self.ssrf = ssrf_guard or SSRFGuard()
         self.env_allow = env_allow
         self.timeout = timeout
-        # sandbox_exec only works on macOS and only if the binary exists; degrade
-        # gracefully elsewhere so the same code runs on Linux CI.
-        self.backend = self._resolve_backend(backend)
+        self.backend = backend
 
-    def _resolve_backend(self, requested: str) -> str:
-        if requested != "sandbox_exec":
-            return "local"
-        if platform.system() != "Darwin" or not shutil.which("sandbox-exec"):
-            return "local"  # silent fallback: tests/CI on Linux keep working
-        return "sandbox_exec"
+    @staticmethod
+    def check_backend(requested: str) -> None:
+        if requested not in ("local", "sandbox_exec"):
+            raise ValueError("Unknown sandbox backend.")
+        if requested == "sandbox_exec" and (
+            platform.system() != "Darwin" or not shutil.which("sandbox-exec")
+        ):
+            raise ValueError("macOS sandbox-exec is unavailable. Refusing to run without isolation.")
 
     def execute(self, step: PlanStep) -> ExecResult:
         tool = step.tool
@@ -114,7 +114,10 @@ class SandboxExecutor:
         refused by the kernel — not by a denylist we hope is complete.
         """
         profile = self._build_profile()
-        sandbox_argv = ["sandbox-exec", "-p", profile, "--", *argv]
+        # Pass the user-selected path as a parameter, never as profile source.
+        env.update(TMPDIR=str(self.sandbox), HOME=str(self.sandbox), PWD=str(self.sandbox))
+        sandbox_argv = ["/usr/bin/sandbox-exec", "-D", f"WORKSPACE={self.sandbox}",
+                        "-p", profile, "--", *argv]
         proc = subprocess.run(
             sandbox_argv,
             cwd=self.sandbox,
@@ -135,19 +138,14 @@ class SandboxExecutor:
         and TMPDIR, forking sub-processes, and exec'ing the command. Network is
         denied entirely.
         """
-        sb = str(self.sandbox)
-        tmpdir = os.environ.get("TMPDIR", "/tmp")
-        return f"""(version 1)
+        return """(version 1)
 (deny default)
 (import "system.sb")
-;; read system binaries, libraries, dyld, and the sandbox + tmp
+;; read system binaries, libraries, dyld, and the sandbox
 (allow file-read* (subpath "/usr/bin") (subpath "/bin") (subpath "/usr/lib") (subpath "/usr/local") (subpath "/System/Library") (subpath "/Library") (subpath "/private/var/db/dyld") (subpath "/private/etc") (subpath "/etc"))
 (allow file-read* (regex #"^/private/var/select/"))
-(allow file-read* (subpath "{sb}"))
-(allow file-read* (subpath "{tmpdir}"))
-;; writes confined to the sandbox directory and tmp only
-(allow file-write* (subpath "{sb}"))
-(allow file-write* (subpath "{tmpdir}"))
+(allow file-read* (subpath (param "WORKSPACE")))
+(allow file-write* (subpath (param "WORKSPACE")))
 ;; a command may fork sub-processes and exec (e.g. `sh -c`)
 (allow process-fork)
 (allow process-exec)
@@ -183,4 +181,4 @@ class SandboxExecutor:
             self.ssrf.check(url)
         except SSRFError as e:
             return ExecResult(f"SSRF blocked: {e}", ok=False)
-        return ExecResult(f"[url cleared by SSRF guard; fetch deferred offline] {url}", ok=True)
+        return ExecResult("[deferred:http] no connector configured", ok=False)

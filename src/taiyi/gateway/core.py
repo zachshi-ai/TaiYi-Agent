@@ -245,6 +245,9 @@ def build_gateway(
 
 def build_gateway_from_config(config) -> Gateway:
     """Build a Gateway from a TaiyiConfig — the self-operated entry point."""
+    from taiyi.config import validate_runtime
+
+    validate_runtime(config)
     executor = None
     validator = None
     if config.executor == "sandbox":
@@ -269,6 +272,8 @@ def build_gateway_from_config(config) -> Gateway:
                 external_authorities=tuple(authorities)
             )
     provider = make_provider(config)  # None when offline
+    if config.provider != "offline" and provider is None:
+        raise ValueError("Configured model provider could not be initialized.")
     provider_router = make_provider_router(config, provider) if provider else None
     return build_gateway(
         base_dir=config.base_dir,

@@ -23,7 +23,7 @@ class LaunchError(Exception):
 
 def _load_settings(support: Path):
     from taiyi.cli import default_config_text
-    from taiyi.config import load_config, write_config_text
+    from taiyi.config import load_config, validate_listener, write_config_text
 
     path = support / "taiyi.yaml"
     if not path.exists():
@@ -32,6 +32,11 @@ def _load_settings(support: Path):
     cfg = load_config(path)
     if cfg.host not in ("127.0.0.1", "localhost"):
         raise LaunchError("桌面版仅支持本机访问，请将 host 设为 127.0.0.1。")
+
+    try:
+        validate_listener(cfg)
+    except ValueError as exc:
+        raise LaunchError("真实执行需要访问令牌，请先在配置文件中设置 auth_tokens。") from exc
 
     # A Finder launch has no useful working directory. Resolve relative paths
     # against Application Support, including paths from older config files.

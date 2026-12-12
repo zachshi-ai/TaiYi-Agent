@@ -7,6 +7,7 @@ variables (env overrides the file), so the same image runs anywhere.
 """
 from __future__ import annotations
 
+import ipaddress
 import os
 import tempfile
 import threading
@@ -144,6 +145,32 @@ def validate_config(cfg: TaiyiConfig) -> None:
         raise ValueError("base_url is required for a live provider")
     if cfg.external_github_validation and not cfg.github_expected_login:
         raise ValueError("github_expected_login is required for GitHub validation")
+
+
+def validate_runtime(cfg: TaiyiConfig) -> None:
+    """A configured deployment must not silently switch providers or isolation."""
+    validate_config(cfg)
+    if cfg.provider != "offline":
+        try:
+            import httpx  # noqa: F401
+        except ImportError:
+            raise ValueError("Live provider needs httpx. Install Taiyi with the [live] extra.") from None
+        if cfg.api_key_env and not os.getenv(cfg.api_key_env):
+            raise ValueError("The configured api_key_env variable is missing or empty.")
+    if cfg.executor == "sandbox":
+        from taiyi.tools import SandboxExecutor
+
+        SandboxExecutor.check_backend(cfg.sandbox_backend)
+
+
+def validate_listener(cfg: TaiyiConfig) -> None:
+    """The only token-free deployment is a mock executor on IPv4 loopback."""
+    try:
+        local = cfg.host == "localhost" or ipaddress.IPv4Address(cfg.host).is_loopback
+    except ipaddress.AddressValueError:
+        local = False
+    if not cfg.auth_tokens and (not local or cfg.executor != "mock"):
+        raise ValueError("External listeners and real execution require TAIYI_AUTH_TOKENS or --token.")
 
 
 def _from_mapping(data: dict) -> TaiyiConfig:

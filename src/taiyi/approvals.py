@@ -12,6 +12,7 @@ resume-across-restart is a later refinement.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from threading import Lock
 from typing import Any
 
 
@@ -44,19 +45,29 @@ class PendingApproval:
 
 class ApprovalStore:
     def __init__(self):
+        self._lock = Lock()
         self._pending: dict[str, PendingApproval] = {}
 
     def add(self, pending: PendingApproval) -> None:
-        self._pending[pending.approval_id] = pending
+        with self._lock:
+            self._pending[pending.approval_id] = pending
 
     def get(self, approval_id: str) -> PendingApproval | None:
-        return self._pending.get(approval_id)
+        with self._lock:
+            return self._pending.get(approval_id)
+
+    def claim(self, approval_id: str) -> PendingApproval | None:
+        """Only one concurrent decision may take ownership of a suspended task."""
+        with self._lock:
+            return self._pending.pop(approval_id, None)
 
     def remove(self, approval_id: str) -> None:
-        self._pending.pop(approval_id, None)
+        self.claim(approval_id)
 
     def list(self) -> list[PendingApproval]:
-        return list(self._pending.values())
+        with self._lock:
+            return list(self._pending.values())
 
     def __len__(self) -> int:
-        return len(self._pending)
+        with self._lock:
+            return len(self._pending)

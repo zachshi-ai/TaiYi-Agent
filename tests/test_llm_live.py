@@ -140,3 +140,21 @@ def test_make_provider_api_key_env_overrides_value(monkeypatch):
                      api_key="sk-in-file", api_key_env="MY_KEY")
     prov = make_provider(cfg)
     assert prov._api_key == "sk-from-env"  # env var wins
+
+
+@pytest.mark.parametrize("status", [401, 429, 500])
+def test_upstream_details_never_appear_in_task_errors(status):
+    def handler(req):
+        return httpx.Response(status, text=req.headers["authorization"])
+
+    prov = _provider_with_mock(handler, api_key="secret")
+    with pytest.raises(RuntimeError, match=str(status)) as exc:
+        prov.complete([LLMMessage("user", "hi")])
+    assert "secret" not in str(exc.value)
+
+
+@pytest.mark.parametrize("body", ["not JSON", "null", '{"choices":[]}', '{"choices":[{}]}'])
+def test_malformed_success_is_not_a_successful_connection(body):
+    prov = _provider_with_mock(lambda req: httpx.Response(200, text=body))
+    with pytest.raises(RuntimeError, match="Invalid or empty"):
+        prov.complete([LLMMessage("user", "hi")])

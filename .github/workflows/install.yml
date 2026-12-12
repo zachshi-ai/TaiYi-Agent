@@ -67,6 +67,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Exercise real macOS process isolation and launcher tests
+        run: |
+          python -m pip install ".[dev]"
+          python -m pytest tests/test_sandbox_exec.py tests/test_macos_launcher.py
       - name: Build and verify the unsigned disk image
         run: bash deploy/macos/build.sh --dmg
       - name: Exercise the installed app from the disk image

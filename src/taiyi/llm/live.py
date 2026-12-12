@@ -107,13 +107,19 @@ class OpenAICompatProvider(LLMProvider):
                 resp = client.post(url, json=body, headers=headers)
                 resp.raise_for_status()
         except httpx.HTTPStatusError as e:
-            raise RuntimeError(f"LLM endpoint {url} returned {e.response.status_code}: "
-                               f"{e.response.text[:300]}") from e
+            # The upstream message can reflect both prompts and Authorization.
+            raise RuntimeError(f"LLM endpoint returned HTTP {e.response.status_code}") from None
         except httpx.HTTPError as e:
-            raise RuntimeError(f"LLM request to {url} failed: {e}") from e
+            raise RuntimeError(f"LLM request failed ({type(e).__name__})") from None
 
-        data = resp.json()
-        return self._to_response(data, self._model)
+        try:
+            data = resp.json()
+            result = self._to_response(data, self._model)
+            if not isinstance(result.text, str) or not (result.text.strip() or result.tool_calls):
+                raise ValueError
+            return result
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
+            raise RuntimeError("Invalid or empty LLM response") from None
 
     @property
     def model(self) -> str:

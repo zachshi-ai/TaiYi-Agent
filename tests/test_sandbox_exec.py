@@ -1,14 +1,13 @@
 """sandbox_exec backend — real OS-level isolation on macOS.
 
-These tests run the actual sandbox-exec wrapper. On non-macOS (or where the
-binary is absent) the backend silently degrades to local, so the tests skip the
-isolation assertions and only check the fallback. On macOS they assert the
-kernel refuses out-of-sandbox writes and network.
+An explicitly requested isolation backend must be present. The OS-level tests
+also exercise actual commands on supported macOS hosts.
 """
 from __future__ import annotations
 
 import platform
 import shutil
+import socket
 
 import pytest
 
@@ -23,13 +22,10 @@ def _exec(sandbox, backend, command, args=None):
     return ex.execute(PlanStep(tool=f"shell:{command}", args=list(args or [])))
 
 
-def test_backend_degrades_off_macos(tmp_path):
-    # sandbox_exec requested; on non-macOS it must fall back to local, not crash.
-    ex = SandboxExecutor(tmp_path, backend="sandbox_exec")
-    if _ON_MACOS:
-        assert ex.backend == "sandbox_exec"
-    else:
-        assert ex.backend == "local"
+def test_missing_isolation_never_degrades_to_local(tmp_path, monkeypatch):
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with pytest.raises(ValueError, match="isolation"):
+        SandboxExecutor(tmp_path, backend="sandbox_exec")
 
 
 @pytest.mark.skipif(not _ON_MACOS, reason="sandbox-exec is macOS-only")
@@ -47,7 +43,7 @@ def test_sandbox_exec_blocks_write_outside_sandbox(tmp_path):
     if outside.exists():
         outside.unlink()
     res = _exec(tmp_path, "sandbox_exec", "sh",
-                ["-c", f"echo pwned > {outside}"])
+                ["-c", 'echo outside > "$1"', "sh", str(outside)])
     # The write should fail (sandbox violation) — the file must NOT be created.
     assert not outside.exists(), "sandbox failed: wrote outside the sandbox dir"
     # And the command reports failure (non-zero exit / sandbox error in stderr).
@@ -56,15 +52,16 @@ def test_sandbox_exec_blocks_write_outside_sandbox(tmp_path):
 
 @pytest.mark.skipif(not _ON_MACOS, reason="sandbox-exec is macOS-only")
 def test_sandbox_exec_blocks_network(tmp_path):
-    # curl/nc to localhost should be denied at the kernel level (deny network*).
-    # Use a no-op network op; if the sandbox works, it errors instead of connecting.
-    res = _exec(tmp_path, "sandbox_exec", "sh",
-                ["-c", "echo test | nc -w 1 127.0.0.1 1 2>&1; echo exit=$?"])
-    # We don't assert the exact message, only that the network op did not succeed
-    # cleanly (sandbox denial surfaces as an error). The key invariant: no real
-    # connection. nc to a closed port would also fail, so this is a soft check —
-    # the hard check is the out-of-sandbox write test above.
-    assert "exit=" in res.output
+    # A live local listener distinguishes network denial from a closed port.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = str(listener.getsockname()[1])
+        res = _exec(tmp_path, "sandbox_exec", "/usr/bin/nc", ["-z", "-w", "1", "127.0.0.1", port])
+        assert not res.ok
+        listener.settimeout(0.2)
+        with pytest.raises(TimeoutError):
+            listener.accept()
 
 
 @pytest.mark.skipif(not _ON_MACOS, reason="sandbox-exec is macOS-only")

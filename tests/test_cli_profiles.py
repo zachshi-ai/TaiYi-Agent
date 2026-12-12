@@ -99,3 +99,19 @@ def test_busy_port_does_not_open_browser(monkeypatch):
         used.bind(("127.0.0.1", 0))
         used.listen()
         assert cli.main(["start", "--port", str(used.getsockname()[1])]) == 2
+
+
+def test_http_real_execution_requires_auth_even_on_loopback(monkeypatch):
+    monkeypatch.setenv("TAIYI_EXECUTOR", "sandbox")
+    monkeypatch.setattr(cli, "build_gateway_from_config", lambda _: pytest.fail("runtime created"))
+    assert cli.main(["start", "--no-browser"]) == 2
+    assert cli.main(["serve"]) == 2
+
+
+def test_missing_environment_key_refuses_live_startup(monkeypatch, capsys):
+    monkeypatch.setenv("TAIYI_PROVIDER", "openai_compat")
+    monkeypatch.setenv("TAIYI_BASE_URL", "https://models.example/v1")
+    monkeypatch.setenv("TAIYI_API_KEY_ENV", "TAIYI_TEST_MISSING")
+    assert cli.main(["doctor"]) == 2
+    assert cli.main(["run", "hello"]) == 2
+    assert "api_key_env" in capsys.readouterr().err

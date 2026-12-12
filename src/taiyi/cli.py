@@ -7,17 +7,19 @@ from __future__ import annotations
 
 import argparse
 import getpass
-import ipaddress
 import json
 import os
 import signal
+import sqlite3
 import sys
 import threading
 from dataclasses import asdict
 from pathlib import Path
 
 from taiyi import __version__
-from taiyi.config import TaiyiConfig, load_config, validate_config, write_config_text
+from taiyi.config import (
+    TaiyiConfig, load_config, validate_config, validate_listener, validate_runtime, write_config_text,
+)
 from taiyi.gateway import AuthPolicy, GatewayApp, build_gateway_from_config
 from taiyi.gateway.server import make_server
 
@@ -103,17 +105,6 @@ def _local_config(args, *, create: bool) -> TaiyiConfig:
     return cfg
 
 
-def _check_listener(cfg: TaiyiConfig) -> None:
-    if cfg.host == "localhost":
-        cfg.host = "127.0.0.1"
-    try:
-        local = ipaddress.IPv4Address(cfg.host).is_loopback
-    except ipaddress.AddressValueError:
-        local = False
-    if not local and not cfg.auth_tokens:
-        raise ValueError("Non-loopback listeners require TAIYI_AUTH_TOKENS or --token.")
-
-
 def _web_root(cfg: TaiyiConfig) -> Path:
     root = Path(cfg.static_dir) if cfg.static_dir else bundled_ui()
     if not (root / "index.html").is_file():
@@ -124,7 +115,9 @@ def _web_root(cfg: TaiyiConfig) -> Path:
 def _serve(args) -> int:
     desktop = args.cmd == "start"
     cfg = _local_config(args, create=True) if desktop else _settings(args)
-    _check_listener(cfg)
+    validate_listener(cfg)
+    if cfg.host == "localhost":
+        cfg.host = "127.0.0.1"
     static_dir = _web_root(cfg)
     app = GatewayApp(build_gateway_from_config(cfg), auth=AuthPolicy(cfg.auth_tokens))
     app.config_path = cfg.config_path
@@ -151,14 +144,12 @@ def _serve(args) -> int:
 def _doctor(args) -> int:
     """Check a local install without executing tasks, loading plugins or calling a model."""
     import re
-    import sqlite3
-    from importlib.util import find_spec
 
     from taiyi.core.audit import AuditLog
     from taiyi.skills import SkillRegistry
 
     cfg = _settings(args) if args.config else _local_config(args, create=False)
-    _check_listener(cfg)
+    validate_listener(cfg)
     print(f"Taiyi {__version__} / Python {sys.version.split()[0]}")
     print(f"config: {cfg.config_path or 'first launch defaults'}")
     print(f"provider: {cfg.provider} / executor: {cfg.executor} / mode: {cfg.operating_mode}")
@@ -167,10 +158,7 @@ def _doctor(args) -> int:
     assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', (ui / "index.html").read_text("utf-8"))
     if (not cfg.static_dir and not assets) or any(not (ui / a[1:]).is_file() for a in assets):
         raise ValueError("Missing UI assets. Reinstall Taiyi.")
-    if cfg.provider != "offline" and find_spec("httpx") is None:
-        raise ValueError("Live provider needs httpx. Install Taiyi with the [live] extra.")
-    if cfg.provider != "offline" and cfg.api_key_env and not os.getenv(cfg.api_key_env):
-        raise ValueError("The configured api_key_env variable is missing or empty.")
+    validate_runtime(cfg)
     db = sqlite3.connect(":memory:")
     try:
         db.execute("CREATE VIRTUAL TABLE probe USING fts5(body)")
@@ -481,6 +469,10 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
+    except sqlite3.Error:
+        print("taiyi: check SQLite FTS5 support, database integrity and data directory permissions",
+              file=sys.stderr)
+        return 2
     except (ValueError, OSError) as exc:
         print(f"taiyi: {exc}", file=sys.stderr)
         return 2
