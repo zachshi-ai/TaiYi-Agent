@@ -1,5 +1,9 @@
 # 太一 / The One (Taiyi)
 
+**0.2.0rc1 · 单机试用版**　[安装、升级与回退](./安装使用指南.md) · [下载构建产物](https://github.com/zachshi-ai/TaiYi-Agent/actions/workflows/install.yml) · [使用许可](./LICENSE)
+
+在成功的构建记录中下载 Apple Silicon Mac 安装包或 Python wheel。Mac 应用尚无 Apple Developer ID 签名和公证。Python 安装后运行 `taiyi start`，首次启动会创建个人配置并打开工作台。默认离线模拟，发送“模拟提交代码”示例会看到 `SIMULATED`。退出前请先处理待审批任务，当前版本只在进程内保留它们。
+
 > 一个面向*确定性*生产任务（代码、交易、合规、流程执行）的 Agent Harness / Agent OS 原型。它存在的理由是一个设计决策：**治理权与调度权物理分离。** 一个既干活又给自己验收的模块，有动机跳过验收以加快完成——太一用设计消除了这个动机。
 >
 > English: see [`README.md`](./README.md)。
@@ -12,7 +16,7 @@
 |---|---|
 | **产（生产，留根）** — Agent 本体 | |
 | `src/taiyi/` | **生产代码** — 17 个模块 |
-| `tests/` | 263 个测试，覆盖治理不变量、三模式与可执行 Skill 门禁 |
+| `tests/` | 覆盖治理不变量、三模式与可执行 Skill 门禁 |
 | `web/` | 内置 React Web UI（构建产物在 `web/dist`） |
 | `deploy/` | Dockerfile + docker-compose |
 | `pyproject.toml` · `taiyi.example.yaml` | 打包 + 配置模板 |
@@ -63,57 +67,32 @@ Sandbox 中未配置的 SQL、通知、退款 Connector 会 fail closed，`[defe
 
 各层：M1 治理核心（规则即数据、fail-closed、审计日志）；M2 调度+边界（无执行能力，只放行）；M3 任务运行时（PDCA 循环+状态机）；M4 LLM 层（模型**无法绕过治理**；**OpenAI 兼容 adapter 已接电并验证**——Ollama/DeepSeek/智谱/Moonshot/OpenAI 都通过一个 `base_url` 接入）；M5 工具运行时（沙箱执行、凭据隔离、SSRF、**macOS `sandbox-exec` deny-all 隔离**）；M6 校验引擎（cheapest-first 清单、独立/可校准的模型评判、回炉）；M7 记忆（5 层 SQLite/FTS5/向量/Honcho，**多轮会话历史**）；M8 场景+技能引擎（场景即数据；Skill 必须有可执行案例、内容绑定发布锁和当前运行时重验）；M9 网关（stdlib HTTP+CLI、auth/rate-limit、OpenAI 兼容端点、**内置 React Web UI 同源托管**）；M10 价值流（双模式目标锚定、增值评分、瓶颈识别）；M11 观测性（per-task trace、Prometheus `/metrics`、结构化日志）；M12 迭代/OODA（**真闭环**：SQLite 持久化轨迹、自动归档建议、人审规则/技能补丁、校验器回归集）；M13 多 Agent（专家矩阵+红线否决+优先级仲裁——**接进 permit 作为只加严的第二道闸**，绝不放宽治理决策）；M14 MCP server+渠道适配器+技能市场；M15 配置部署；M16 迭代 agent loop（reason→act→observe，默认"最高决策者"路径）；M17 人工审批+resume（HITL，**resume 前重新 permit**，suspend 期间规则变严仍生效）。
 
-要上线：`pip install -e ".[live]"`（装 httpx），在配置里设 provider + base_url，重启。
+### 本机启动
 
-### 自己跑起来
-
-一条命令，直接从 GitHub 装（仓库公开，无需 clone）。推荐用 pipx（全局命令 + 自动隔离环境）：
+准备 Python 3.11 或以上版本和 pipx。以下命令安装当前候选分支。固定版本请从构建记录下载 wheel。
 
 ```bash
-pipx install "taiyi[live] @ git+https://github.com/zachshi-ai/TaiYi-Agent.git"
-# 或用 pip:  pip install "taiyi[live] @ git+https://github.com/zachshi-ai/TaiYi-Agent.git"
-taiyi init                                  # 交互式生成 taiyi.yaml（可省略，有默认值）
-taiyi serve --config taiyi.yaml             # 装完即有 taiyi 命令
-# 卸载:  pipx uninstall taiyi   (或 pip uninstall taiyi)
+pipx install "taiyi[live] @ git+https://github.com/zachshi-ai/TaiYi-Agent.git@feat/installable-runtime"
+taiyi doctor
+taiyi start
 ```
 
-或克隆后本地可编辑安装（开发用）：
+`taiyi start` 在 Mac 上与应用共用 `~/Library/Application Support/Taiyi/`，Linux 使用 `~/.taiyi/`。端口被占用时用 `taiyi start --port 0`。不要同时运行两个使用同一份数据的实例。
+
+开发时在仓库根目录执行以下命令。
 
 ```bash
-pip install -e ".[dev]"                     # 核心 + 测试（含真实适配器测试）
-pip install -e ".[live]"                    # 加 httpx —— 接真实 LLM 必须
-cp taiyi.example.yaml taiyi.yaml            # 编辑: provider/base_url/model/api_key, executor, auth…
-taiyi serve --config taiyi.yaml             # HTTP 网关（+ /metrics, OpenAI API）
-# → 浏览器打开 http://127.0.0.1:8080/ 即 Web UI
-#     (对话/任务、人工审批、OODA 审查、记忆/指标、配置)
-# 或:  docker compose -f deploy/docker-compose.yml up
-# 设 `executor: sandbox` + `sandbox_backend: sandbox_exec` (macOS) 获得真实、
-#   内核隔离、受治理的执行
+python -m pip install -e ".[dev]"
+taiyi init -y
+taiyi serve --config taiyi.yaml
 ```
 
-用真实模型上线——选一个，写进 `taiyi.yaml`（或 Web 配置面板），重启：
-
-```yaml
-# 本地 Ollama（无需 key）
-provider: ollama
-base_url: http://localhost:11434/v1
-model: qwen2.5:7b
-api_key: null
-
-# 或任何 OpenAI 兼容云模型（DeepSeek / 智谱 / Moonshot / OpenAI / …）
-provider: openai_compat
-base_url: https://api.deepseek.com/v1
-model: deepseek-v4-flash
-quality_model: deepseek-reasoner       # 可选：质量模式
-balanced_model: null                   # 留空：回退默认 model，并留证
-efficiency_model: deepseek-v4-flash    # 可选：效率模式
-api_key: sk-...
-```
+在网页里配置模型后重启。实际工具执行需要手动启用，使用真实执行器或对外监听的 HTTP 服务必须配置令牌。当前每个实例同时只处理一个运行时写请求，其他写请求会收到 503。仅用于受信任的本地单用户环境。
 
 ### 运行测试与示例
 
 ```bash
-python -m pytest                            # 263 测试
+python -m pytest                            # 测试套件
 taiyi verify-skills                        # 执行 3 个内置 Skill 的 9 个质量门案例
 python3 research/examples/agent_demo.py     # 演示 ReAct loop + 治理拦截
 python3 research/demo/src/main.py           # Phase 0 demo

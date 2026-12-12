@@ -1,5 +1,9 @@
 # 太一 / The One (Taiyi)
 
+**0.2.0rc1 · single-user preview** · [Install and upgrade (中文)](./安装使用指南.md) · [Download tested builds](https://github.com/zachshi-ai/TaiYi-Agent/actions/workflows/install.yml) · [Mac guide](./deploy/macos/README.md)
+
+Download the Apple Silicon DMG or Python wheel from a successful build. The DMG lacks Developer ID signing and notarization. After a Python install, run `taiyi start` to create a local profile and open the UI. The default is offline simulation. Finish pending human approvals before quitting because they live in process memory.
+
 > © 2026 zachshi-ai · 保留所有权利 · 仅限学术研究与非商业性使用,禁止任何商业用途;商业授权需作者书面许可。
 
 > An Agent harness / Agent OS prototype for *deterministic* production tasks
@@ -22,7 +26,7 @@ model **cannot bypass**, rather than rules it is merely asked to remember.
 |---|---|
 | **Production (产)** — the Agent itself, stays at root | |
 | `src/taiyi/` | **Production code** — 17 modules, built module by module |
-| `tests/` | 263 tests covering governance, operating modes, and executable Skill gates |
+| `tests/` | Tests covering governance, operating modes, and executable Skill gates |
 | `web/` | Bundled React web UI (build output in `web/dist`) |
 | `deploy/` | Dockerfile + docker-compose |
 | `pyproject.toml` · `taiyi.example.yaml` | Packaging + config template |
@@ -144,97 +148,74 @@ still governed; gated skill installs); M15 Configuration & deployment
 (taiyi.yaml + Docker); M16 Iterative agent loop (reason → act → observe, the
 default "highest decision-maker" path); M17 Human approval & resume (HITL, with
 **resume re-checking the permit** so a rule tightened during suspend is honored).
-To go live: `pip install -e ".[live]"` (adds httpx), set provider + base_url in
-the config, restart. (Phase 0's demo remains under `demo/` as reference.)
-
 ### Run it yourself
 
-One command, straight from GitHub (repo is public, no clone needed). pipx is
-recommended — a global `taiyi` command in its own isolated environment:
+Install the candidate branch with pipx and Python 3.11+ or use a wheel from a specific build.
 
 ```bash
-pipx install "taiyi[live] @ git+https://github.com/zachshi-ai/TaiYi-Agent.git"
-# or with pip:  pip install "taiyi[live] @ git+https://github.com/zachshi-ai/TaiYi-Agent.git"
-taiyi init                                  # interactively write taiyi.yaml (optional — defaults work)
-taiyi serve --config taiyi.yaml             # the `taiyi` command is now on your PATH
-# uninstall:  pipx uninstall taiyi   (or pip uninstall taiyi)
+pipx install "taiyi[live] @ git+https://github.com/zachshi-ai/TaiYi-Agent.git@feat/installable-runtime"
+taiyi doctor
+taiyi start
 ```
 
-Or clone and install editable (for development):
+This creates a private profile under `~/Library/Application Support/Taiyi/` on macOS or `~/.taiyi/` on Linux. Use `taiyi start --port 0` for a free port. Run only one gateway per data directory. The UI distinguishes active settings from saved settings. Restart after changing the model.
+
+For development, use a separate virtual environment in the repository root.
 
 ```bash
-pip install -e ".[dev]"                     # core + tests (including live-adapter tests)
-pip install -e ".[live]"                    # adds httpx — required for a real LLM
-cp taiyi.example.yaml taiyi.yaml            # edit: provider/base_url/model/api_key, executor, auth…
-taiyi serve --config taiyi.yaml             # HTTP gateway (+ /metrics, OpenAI API)
-# → open http://127.0.0.1:8080/ for the bundled web UI
-#     (chat/tasks, approvals, OODA review, memory/metrics, config)
-# or:  docker compose -f deploy/docker-compose.yml up
-# set `executor: sandbox` + `sandbox_backend: sandbox_exec` (macOS) for real,
-#   kernel-isolated, governed execution
+python -m pip install -e ".[dev]"
+taiyi init -y
+taiyi serve --config taiyi.yaml
 ```
 
-Go live with a model — pick one, set it in `taiyi.yaml` (or the web Config
-panel), restart:
+For Compose, export a private `TAIYI_AUTH_TOKENS` value, then run `docker compose -f deploy/docker-compose.yml up --build --wait`. The host port is bound to loopback. The default container uses a mock executor and a persistent volume.
 
-```yaml
-# Local Ollama (no key needed)
-provider: ollama
-base_url: http://localhost:11434/v1
-model: qwen2.5:7b
-api_key: null
-
-# Or any OpenAI-compatible cloud model (DeepSeek / 智谱 / Moonshot / OpenAI / …)
-provider: openai_compat
-base_url: https://api.deepseek.com/v1
-model: deepseek-v4-flash
-api_key: sk-...
-```
+The gateway handles one task or approval mutation at a time. A competing mutation receives 503 without being queued. Keep this deployment private. Bearer tokens share one permission scope. Both real execution over HTTP and non-loopback binds require a token. The local command backend runs with the host user's permissions. Set `sandbox_backend: sandbox_exec` explicitly on a supported Mac for OS-level restrictions on child processes. See [the configuration template](./taiyi.example.yaml) for provider and authority settings.
 
 ### Explore the layers
 
 ```bash
 # Taiyi as an MCP server — governed tools for Claude Code / Cursor / etc.
-python3 examples/mcp_demo.py        # or:  PYTHONPATH=src python3 -m taiyi.cli mcp
+python3 research/examples/mcp_demo.py        # or:  PYTHONPATH=src python3 -m taiyi.cli mcp
 
 # Multi-agent review: red-line veto + precedence arbitration (contract review)
-python3 examples/multi_agent_demo.py
+python3 research/examples/multi_agent_demo.py
 
 # Iteration/OODA: a failure becomes a permanent check; repeated work becomes a skill
-python3 examples/iteration_demo.py
+python3 research/examples/iteration_demo.py
 
 # Observability: per-task traces, Prometheus metrics, structured logs
-python3 examples/observability_demo.py
+python3 research/examples/observability_demo.py
 
 # Value-stream alignment: goal anchoring, scoring, bottleneck detection
-python3 examples/value_stream_demo.py
+python3 research/examples/value_stream_demo.py
 
 # Run a task from the CLI (scenario auto-matched)
 PYTHONPATH=src python3 -m taiyi.cli run "commit my changes"
 # ...or start the HTTP gateway:  PYTHONPATH=src python3 -m taiyi.cli serve
 
 # The gateway over HTTP-agnostic handlers (tasks, OpenAI-compatible chat, auth)
-python3 examples/gateway_demo.py
+python3 research/examples/gateway_demo.py
 
 # Scenario matching + the skill quality gate (ungated skills are refused)
-python3 examples/skills_demo.py
+python3 research/examples/skills_demo.py
 
 # Memory: short-term, full-text (FTS5), semantic (vector), Honcho user model
-python3 examples/memory_demo.py
+python3 research/examples/memory_demo.py
 
 # Validation: cheapest-first checks, isolated model judge, bounce-back into PDCA
-python3 examples/validation_demo.py
+python3 research/examples/validation_demo.py
 
 # The founding case, for real: a governed commit in a throwaway git repo
-python3 examples/sandbox_demo.py
+python3 research/examples/sandbox_demo.py
 
 # A model proposes tool calls; a prompt-injected one is still denied (no tokens)
-python3 examples/llm_offline_demo.py
+python3 research/examples/llm_offline_demo.py
 
 # Whole tasks through the PDCA loop, and the layers individually:
-python3 examples/runtime_demo.py
-python3 examples/governance_demo.py   # the governance engine on the founding cases
-python3 examples/scheduler_demo.py    # planning + the governance boundary
+python3 research/examples/runtime_demo.py
+python3 research/examples/governance_demo.py   # the governance engine on the founding cases
+python3 research/examples/scheduler_demo.py    # planning + the governance boundary
 
 # Run the test suite
 pip install -e ".[dev]"
