@@ -44,6 +44,18 @@ def exercise(page: Page, url: str, token: str, path: Path) -> None:
     assert len(tasks) == 1 and tasks[0]["expected_executor"] == "mock"
     assert tasks[0]["operating_mode"] == "efficiency"
 
+    page.locator("textarea").fill("生成本周周报")
+    page.get_by_role("button", name="发送", exact=True).click()
+    expect(page.get_by_text("NEEDS_REVIEW", exact=True).first).to_be_visible()
+    page.get_by_role("link", name="人工审批").click()
+    expect(page.get_by_role("heading", name="生成本周周报")).to_be_visible()
+    expect(page.get_by_text("模拟执行", exact=True)).to_be_visible()
+    expect(page.locator(".steps")).to_contain_text("notify:feishu")
+    expect(page.locator(".steps")).to_contain_text('["send","ops-team","weekly_report_v1.pdf"]')
+    page.get_by_role("button", name="批准模拟").click()
+    expect(page.get_by_role("status")).to_contain_text("SIMULATED")
+    expect(page.get_by_text("没有待审批任务。")).to_be_visible()
+
     page.get_by_text("配置", exact=True).click()
     page.locator("#mode").select_option("quality")
     save = page.get_by_role("button", name="保存配置")
