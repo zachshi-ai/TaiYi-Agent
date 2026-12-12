@@ -57,6 +57,11 @@ class GatewayApp:
     def handle(self, method: str, path: str, headers, body):
         if method == "GET" and path == "/healthz":
             return 200, {"status": "ok"}
+        if not self.auth.authorize(headers):
+            return 401, {"error": "unauthorized"}
+        if self.rate is not None and not self.rate.allow(self._identity(headers)):
+            return 429, {"error": "rate limited"}
+
         if method == "GET" and path == "/metrics":
             if self.gateway.obs is None:
                 return 404, {"error": "metrics not enabled"}
@@ -64,15 +69,12 @@ class GatewayApp:
         if method == "GET" and path == "/v1/metrics.json":
             return self._metrics_json()
 
-        if not self.auth.authorize(headers):
-            return 401, {"error": "unauthorized"}
-        if self.rate is not None and not self.rate.allow(self._identity(headers)):
-            return 429, {"error": "rate limited"}
-
         try:
             payload = json.loads(body) if body else {}
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):
             return 400, {"error": "invalid json"}
+        if not isinstance(payload, dict):
+            return 400, {"error": "request body must be a JSON object"}
 
         if method == "POST" and path == "/v1/tasks":
             return self._tasks(payload)
@@ -113,10 +115,17 @@ class GatewayApp:
         return 404, {"error": "not found"}
 
     # --- routes --------------------------------------------------------------
+    def _executor_name(self) -> str:
+        environment = getattr(self.gateway.runtime.executor, "environment", "custom")
+        return "sandbox" if environment == "workspace" else environment
+
     def _tasks(self, payload: dict) -> tuple[int, dict]:
+        expected = payload.get("expected_executor")
+        if expected is not None and expected != self._executor_name():
+            return 409, {"error": "执行环境已变更，请刷新页面并确认执行方式后再提交。"}
         prompt = payload.get("prompt")
-        if not prompt:
-            return 400, {"error": "missing prompt"}
+        if not isinstance(prompt, str) or not prompt.strip():
+            return 400, {"error": "prompt must be a non-empty string"}
         try:
             ctx = self.gateway.submit(
                 prompt,
@@ -130,8 +139,11 @@ class GatewayApp:
         return 200, task_summary(ctx)
 
     def _chat(self, payload: dict) -> tuple[int, dict]:
-        prompt = last_user_message(payload.get("messages", []))
-        if not prompt:
+        messages = payload.get("messages")
+        if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+            return 400, {"error": "messages must be a list of objects"}
+        prompt = last_user_message(messages)
+        if not isinstance(prompt, str) or not prompt.strip():
             return 400, {"error": "no user message"}
         # Pass session_id through so multi-turn OpenAI-compatible clients can keep
         # context across requests (the runtime reads history by session_id).
@@ -275,11 +287,27 @@ class GatewayApp:
     def _get_config(self) -> tuple[int, dict]:
         """Read-only view of the running config. Never echoes the API key value —
         only whether one is set, so the UI can show a placeholder without leaking."""
-        from taiyi.config import WRITABLE_FIELDS
+        from taiyi.config import WRITABLE_FIELDS, saved_settings, validate_base_url
 
+        saved = None
+        if self.config_path:
+            try:
+                saved = saved_settings(self.config_path)
+            except (OSError, ValueError):
+                # A hand-edited file can be incomplete during a reload. Keep the
+                # active runtime usable and disable the form until the file is valid.
+                pass
         prov = getattr(self.gateway.runtime, "provider", None)
         router = getattr(self.gateway.runtime, "provider_router", None)
+        if prov is None and router is not None:
+            prov = router.default_provider
         provider_name = getattr(prov, "name", None) if prov else "offline"
+        base_url = getattr(prov, "base_url", None)
+        if base_url:
+            try:
+                validate_base_url(base_url)
+            except ValueError:  # programmatic providers can bypass the config loader
+                base_url = None
         has_key = bool(getattr(prov, "api_key_set", False))
         provider_routes = router.configured_routes() if router else {}
         validator = getattr(self.gateway.runtime, "validator", None)
@@ -322,7 +350,9 @@ class GatewayApp:
             "external_github_validation": any(
                 a.get("name") == "github-cli" for a in validation_authorities
             ),
-            "base_url": getattr(prov, "base_url", None) if prov else None,
+            "saved": saved,
+            "executor": self._executor_name(),
+            "base_url": base_url,
             "api_key_set": has_key,
             "base_dir": self.gateway.base_dir,
             "writable_fields": sorted(WRITABLE_FIELDS),
@@ -336,43 +366,50 @@ class GatewayApp:
         if not self.config_path:
             return 409, {"error": "no config file path known (gateway not built from a config file)"}
         from taiyi.config import WRITABLE_FIELDS, save_config
-        updates = {k: v for k, v in payload.items() if k in WRITABLE_FIELDS}
-        if not updates:
-            return 400, {"error": f"no writable fields; allowed: {sorted(WRITABLE_FIELDS)}"}
-        # Treat an empty-string api_key as "clear it" → write null.
-        if "api_key" in updates and updates["api_key"] == "":
-            updates["api_key"] = None
-        save_config(self.config_path, updates)
+        if not payload or payload.keys() - WRITABLE_FIELDS:
+            return 400, {"error": f"expected writable fields only; allowed: {sorted(WRITABLE_FIELDS)}"}
+        updates = dict(payload)
+        if updates.get("api_key") == "":
+            del updates["api_key"]
+        try:
+            save_config(self.config_path, updates)
+        except UnicodeError:
+            return 400, {"error": "invalid configuration encoding"}
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
+        except OSError:
+            return 500, {"error": "cannot save configuration; check file permissions and disk space"}
         return 200, {"restart_required": True, "applied": sorted(updates),
                      "config_path": self.config_path}
 
     def _test_config(self, payload: dict) -> tuple[int, dict]:
-        """Probe a candidate LLM config without restarting.
-
-        Builds a throwaway OpenAICompatProvider from the supplied fields and sends
-        a one-token 'ping'. Returns ok/err so the UI can confirm a config works
-        before committing it. Never persists anything.
-        """
+        """Probe a candidate endpoint using only credentials supplied for this request."""
+        from taiyi.config import validate_base_url
         from taiyi.llm import OpenAICompatProvider
-        base_url = payload.get("base_url")
-        provider = (payload.get("provider") or "").lower()
+        from taiyi.llm.base import LLMMessage
+
+        provider = payload.get("provider", "openai_compat")
         if provider == "offline":
             return 200, {"ok": True, "note": "offline provider needs no connection"}
-        if not base_url:
-            return 400, {"error": "base_url required to test a live provider"}
+        if provider not in ("ollama", "openai_compat"):
+            return 400, {"error": "unsupported provider"}
+        base_url = payload.get("base_url")
+        model, key = payload.get("model"), payload.get("api_key")
+        if any(v is not None and not isinstance(v, str) for v in (model, key)):
+            return 400, {"error": "model and api_key must be strings"}
         try:
-            prov = OpenAICompatProvider(
-                base_url=base_url,
-                model=payload.get("model"),
-                api_key=payload.get("api_key"),
-                timeout=10.0,  # fail fast — a UI probe should not hang on a bad endpoint
-            )
-            from taiyi.llm.base import LLMMessage
-
-            resp = prov.complete([LLMMessage("user", "ping")])
-            return 200, {"ok": True, "model": resp.model, "reply": (resp.text or "")[:120]}
-        except Exception as e:  # noqa: BLE001 — surface the connection error to the UI
-            return 200, {"ok": False, "error": f"{type(e).__name__}: {e}"}
+            validate_base_url(base_url)
+        except ValueError as exc:
+            return 400, {"error": str(exc)}
+        try:
+            prov = OpenAICompatProvider(base_url=base_url, model=model, api_key=key, timeout=10.0)
+            prov.complete([LLMMessage("user", "ping")])
+            return 200, {"ok": True, "model": prov.model}
+        except ImportError:
+            return 200, {"ok": False, "error": "install taiyi[live] to connect to a model"}
+        except Exception:
+            # Error details and remote text can contain a reflected Authorization header.
+            return 200, {"ok": False, "error": "connection failed; check endpoint, model and API key"}
 
     @staticmethod
     def _identity(headers) -> str:

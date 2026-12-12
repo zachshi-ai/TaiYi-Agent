@@ -21,3 +21,7 @@ state/
 
 # Web build tooling (regenerated from package.json; not committed)
 web/node_modules/
+
+# Local config contains provider keys and gateway tokens
+taiyi.yaml
+.taiyi-*

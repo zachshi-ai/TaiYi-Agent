@@ -8,8 +8,11 @@ variables (env overrides the file), so the same image runs anywhere.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass, fields, replace
+import tempfile
+import threading
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -21,7 +24,7 @@ class TaiyiConfig:
     base_dir: str | None = None          # persistence root (audit/memory/markdown)
     host: str = "127.0.0.1"
     port: int = 8080
-    auth_tokens: tuple[str, ...] = ()    # if non-empty, Bearer auth is required
+    auth_tokens: tuple[str, ...] = field(default=(), repr=False)
     executor: str = "mock"               # mock | sandbox
     sandbox_dir: str | None = None       # working dir for the sandbox executor
     sandbox_backend: str = "local"       # local | sandbox_exec (macOS deny-all isolation)
@@ -48,124 +51,221 @@ class TaiyiConfig:
     balanced_model: str | None = None    # adaptive route; None → model
     efficiency_model: str | None = None  # fastest-capable route; None → model
     base_url: str | None = None          # OpenAI-compatible endpoint, e.g. http://localhost:11434/v1
-    api_key: str | None = None           # the key value itself (empty for local Ollama)
+    api_key: str | None = field(default=None, repr=False)
     api_key_env: str | None = None       # alt: name of env var holding the key (overrides api_key)
 
 
-# Fields the web UI is allowed to write back via PUT /v1/config. Anything else
-# is read-only from the UI to avoid clobbering deployment-specific settings.
+# The browser can change models, but cannot enable real execution, expose the
+# server, or turn an arbitrary environment variable into a provider credential.
 WRITABLE_FIELDS = {
     "provider", "model", "quality_model", "balanced_model", "efficiency_model",
-    "runtime_mode", "operating_mode", "mode", "base_url",
-    "api_key", "api_key_env", "max_rounds", "executor", "host", "port", "log_level",
+    "runtime_mode", "operating_mode", "mode", "base_url", "api_key", "max_rounds",
 }
+_CHOICES = {
+    "executor": ("mock", "sandbox"),
+    "sandbox_backend": ("local", "sandbox_exec"),
+    "provider": ("offline", "openai_compat", "ollama"),
+    "runtime_mode": ("agent", "workflow"),
+    "operating_mode": ("quality", "balanced", "efficiency"),
+}
+_SAVE_LOCK = threading.Lock()
+
+
+class _ConfigLoader(yaml.SafeLoader):
+    def construct_mapping(self, node, deep=False):
+        data = super().construct_mapping(node, deep=deep)
+        if len(data) != len(node.value):
+            raise ValueError("duplicate configuration key")
+        return data
+
+
+def _parse(text: str) -> dict:
+    try:
+        data = yaml.load(text, Loader=_ConfigLoader)
+    except (yaml.YAMLError, ValueError, RecursionError, OverflowError):
+        # PyYAML diagnostics can include a whole line containing a credential.
+        raise ValueError("invalid YAML or duplicate configuration key") from None
+    if not isinstance(data, dict):
+        raise ValueError("configuration must be a YAML mapping")
+    return data
+
+
+def validate_base_url(value: str) -> None:
+    """Reject credentials in URLs. This URL is displayed by the web UI."""
+    try:
+        url = urlsplit(value)
+        valid = (
+            url.scheme in {"http", "https"} and url.hostname and url.port != 0
+            and url.username is None and not url.query and not url.fragment
+            and "\\" not in value and not any(c.isspace() for c in value)
+        )
+    except (TypeError, ValueError, AttributeError):
+        valid = False
+    if not valid:
+        raise ValueError("base_url must be an HTTP(S) URL without credentials, query or fragment")
+
+
+def _validate_fields(cfg: TaiyiConfig) -> None:
+    """A file can be partial when remaining fields come from the environment."""
+    for f in fields(cfg):
+        value = getattr(cfg, f.name)
+        if value is None and f.default is None:
+            continue
+        if f.name in _LIST_FIELDS:
+            if not isinstance(value, tuple) or any(
+                not isinstance(item, str) or not item.strip() for item in value
+            ):
+                raise ValueError(f"{f.name} must be a list of non-empty strings")
+        elif isinstance(f.default, bool):
+            if not isinstance(value, bool):
+                raise ValueError(f"{f.name} must be a boolean")
+        elif f.name in {"port", "max_rounds"}:
+            if type(value) is not int:
+                raise ValueError(f"{f.name} must be an integer")
+        elif not isinstance(value, str) or any(c in value for c in "\n\r\0"):
+            raise ValueError(f"{f.name} must be a single-line string")
+    for name, choices in _CHOICES.items():
+        if getattr(cfg, name) not in choices:
+            raise ValueError(f"{name} must be one of {', '.join(choices)}")
+    if not cfg.host.strip() or not 0 <= cfg.port <= 65535:
+        raise ValueError("host is required and port must be between 0 and 65535")
+    if cfg.max_rounds is not None and cfg.max_rounds < 1:
+        raise ValueError("max_rounds must be positive")
+    if any(not t.isascii() or not t.isprintable() or " " in t for t in cfg.auth_tokens):
+        raise ValueError("auth_tokens must contain ASCII tokens without whitespace")
+    if cfg.base_url:
+        validate_base_url(cfg.base_url)
+
+
+def validate_config(cfg: TaiyiConfig) -> None:
+    """Validate the effective configuration, including CLI overrides."""
+    _validate_fields(cfg)
+    if cfg.provider != "offline" and not cfg.base_url:
+        raise ValueError("base_url is required for a live provider")
+    if cfg.external_github_validation and not cfg.github_expected_login:
+        raise ValueError("github_expected_login is required for GitHub validation")
+
+
+def _from_mapping(data: dict) -> TaiyiConfig:
+    valid = {f.name for f in fields(TaiyiConfig)} - {"config_path"}
+    kwargs = {key: value for key, value in data.items() if key in valid}
+    for name in _LIST_FIELDS:
+        if name in kwargs and isinstance(kwargs[name], list):
+            kwargs[name] = tuple(kwargs[name])
+    # Backward compatibility with v0.1, where mode meant execution shape.
+    if "runtime_mode" not in kwargs and kwargs.get("mode") is not None:
+        kwargs["runtime_mode"] = kwargs["mode"]
+    return TaiyiConfig(**kwargs)
+
+
+def _apply_env(cfg: TaiyiConfig) -> TaiyiConfig:
+    over = {}
+    for f in fields(cfg):
+        if f.name in {"config_path", "mode"}:
+            continue
+        name = "TAIYI_" + f.name.upper()
+        value = os.environ.get(name)
+        if f.name == "runtime_mode" and not value:
+            value = os.environ.get("TAIYI_MODE")
+        if not value:
+            continue
+        if f.name in _LIST_FIELDS:
+            value = tuple(item.strip() for item in value.split(","))
+        elif isinstance(f.default, bool):
+            value = value.strip().lower()
+            if value not in {"1", "true", "yes", "on", "0", "false", "no", "off"}:
+                raise ValueError(f"{name} must be a boolean")
+            value = value in {"1", "true", "yes", "on"}
+        elif f.name in {"port", "max_rounds"}:
+            try:
+                value = int(value)
+            except ValueError:
+                raise ValueError(f"{name} must be an integer") from None
+        over[f.name] = value
+    return replace(cfg, **over)
 
 
 def load_config(path: str | Path | None = None) -> TaiyiConfig:
-    data: dict = {}
-    if path:
-        loaded = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
-        if not isinstance(loaded, dict):
-            raise ValueError(f"config {path} must be a mapping")
-        data = loaded
-
-    valid = {f.name for f in fields(TaiyiConfig)}
-    kwargs = {}
-    for k, v in data.items():
-        if k not in valid:
-            continue
-        kwargs[k] = tuple(v) if k in _LIST_FIELDS and v is not None else v
-
-    # Backward compatibility with v0.1, where ``mode`` meant execution shape.
-    # The new user-facing operating mode is deliberately a separate field.
-    if "runtime_mode" not in kwargs and kwargs.get("mode"):
-        kwargs["runtime_mode"] = kwargs["mode"]
-
-    cfg = _apply_env(TaiyiConfig(**kwargs))
+    data = _parse(Path(path).read_text(encoding="utf-8")) if path else {}
+    cfg = _apply_env(_from_mapping(data))
+    validate_config(cfg)
     if path:
         cfg.config_path = str(path)
     return cfg
 
 
-def save_config(path: str | Path, updates: dict) -> None:
-    """Merge ``updates`` into the YAML config at ``path`` and write it back.
-
-    Only ``WRITABLE_FIELDS`` are applied; unknown keys are ignored. Unknown keys
-    and the file's own comments are preserved by round-tripping the mapping (yaml
-    round-trip drops comments, but keeps unknown keys). The live runtime is NOT
-    affected — a restart is required to load the new file (by design: governance
-    and skill sets load once, read-only).
-    """
+def write_config_text(path: str | Path, text: str, *, overwrite: bool = False) -> None:
+    """Publish a complete private config in one step, without exposing a partial write."""
     p = Path(path)
-    data: dict = {}
-    if p.is_file():
-        loaded = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-        if isinstance(loaded, dict):
-            data = loaded
-    for k, v in updates.items():
-        if k == "mode":
-            k = "runtime_mode"
-        if k in WRITABLE_FIELDS and v is not None:
-            data[k] = list(v) if isinstance(v, tuple) else v
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    if not overwrite and p.exists():
+        raise FileExistsError(p)
+    cfg = _from_mapping(_parse(text))
+    _validate_fields(cfg)
+    validate_config(_apply_env(cfg))
+    p.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # mkstemp creates a private file (0600 on POSIX) on the same filesystem.
+    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=".taiyi-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if overwrite:
+            os.replace(tmp, p)
+        else:
+            os.link(tmp, p)  # atomic create-if-absent, including racing initializers
+    finally:
+        Path(tmp).unlink(missing_ok=True)
 
 
-def _apply_env(cfg: TaiyiConfig) -> TaiyiConfig:
-    env = os.environ
-    over: dict = {}
-    if env.get("TAIYI_BASE_DIR"):
-        over["base_dir"] = env["TAIYI_BASE_DIR"]
-    if env.get("TAIYI_HOST"):
-        over["host"] = env["TAIYI_HOST"]
-    if env.get("TAIYI_PORT"):
-        over["port"] = int(env["TAIYI_PORT"])
-    if env.get("TAIYI_EXECUTOR"):
-        over["executor"] = env["TAIYI_EXECUTOR"]
-    if env.get("TAIYI_SANDBOX_DIR"):
-        over["sandbox_dir"] = env["TAIYI_SANDBOX_DIR"]
-    if env.get("TAIYI_SANDBOX_BACKEND"):
-        over["sandbox_backend"] = env["TAIYI_SANDBOX_BACKEND"]
-    if env.get("TAIYI_EXTERNAL_GIT_VALIDATION"):
-        over["external_git_validation"] = env["TAIYI_EXTERNAL_GIT_VALIDATION"].strip().lower() in {
-            "1", "true", "yes", "on",
-        }
-    if env.get("TAIYI_EXTERNAL_GIT_REMOTE_VALIDATION"):
-        over["external_git_remote_validation"] = env[
-            "TAIYI_EXTERNAL_GIT_REMOTE_VALIDATION"
-        ].strip().lower() in {"1", "true", "yes", "on"}
-    if env.get("TAIYI_EXTERNAL_GITHUB_VALIDATION"):
-        over["external_github_validation"] = env[
-            "TAIYI_EXTERNAL_GITHUB_VALIDATION"
-        ].strip().lower() in {"1", "true", "yes", "on"}
-    if env.get("TAIYI_GITHUB_EXPECTED_LOGIN"):
-        over["github_expected_login"] = env["TAIYI_GITHUB_EXPECTED_LOGIN"]
-    if env.get("TAIYI_MAX_ROUNDS"):
-        over["max_rounds"] = int(env["TAIYI_MAX_ROUNDS"])
-    if env.get("TAIYI_AUTH_TOKENS"):
-        over["auth_tokens"] = tuple(t for t in env["TAIYI_AUTH_TOKENS"].split(",") if t)
-    if env.get("TAIYI_RUNTIME_MODE"):
-        over["runtime_mode"] = env["TAIYI_RUNTIME_MODE"]
-    elif env.get("TAIYI_MODE"):
-        over["runtime_mode"] = env["TAIYI_MODE"]
-    if env.get("TAIYI_OPERATING_MODE"):
-        over["operating_mode"] = env["TAIYI_OPERATING_MODE"]
-    if env.get("TAIYI_PROVIDER"):
-        over["provider"] = env["TAIYI_PROVIDER"]
-    if env.get("TAIYI_MODEL"):
-        over["model"] = env["TAIYI_MODEL"]
-    if env.get("TAIYI_QUALITY_MODEL"):
-        over["quality_model"] = env["TAIYI_QUALITY_MODEL"]
-    if env.get("TAIYI_BALANCED_MODEL"):
-        over["balanced_model"] = env["TAIYI_BALANCED_MODEL"]
-    if env.get("TAIYI_EFFICIENCY_MODEL"):
-        over["efficiency_model"] = env["TAIYI_EFFICIENCY_MODEL"]
-    if env.get("TAIYI_API_KEY_ENV"):
-        over["api_key_env"] = env["TAIYI_API_KEY_ENV"]
-    if env.get("TAIYI_BASE_URL"):
-        over["base_url"] = env["TAIYI_BASE_URL"]
-    if env.get("TAIYI_API_KEY"):
-        over["api_key"] = env["TAIYI_API_KEY"]
-    if env.get("TAIYI_STATIC_DIR"):
-        over["static_dir"] = env["TAIYI_STATIC_DIR"]
-    return replace(cfg, **over)
+def _managed_key(cfg: TaiyiConfig) -> bool:
+    return bool(
+        cfg.api_key_env or os.getenv("TAIYI_API_KEY_ENV")
+        or os.getenv("TAIYI_API_KEY") or os.getenv("TAIYI_BASE_URL")
+    )
+
+
+def saved_settings(path: str | Path) -> dict:
+    """File values for the editable form, separate from the effective runtime."""
+    cfg = _from_mapping(_parse(Path(path).read_text(encoding="utf-8")))
+    _validate_fields(cfg)
+    visible = (
+        "provider", "base_url", "model", "quality_model", "balanced_model",
+        "efficiency_model", "runtime_mode", "operating_mode", "max_rounds",
+    )
+    return {
+        **{name: getattr(cfg, name) for name in visible},
+        "executor": cfg.executor,
+        "api_key_set": bool(cfg.api_key),
+        "api_key_managed": _managed_key(cfg),
+    }
+
+
+def save_config(path: str | Path, updates: dict) -> None:
+    """Serialize gateway edits and preserve unknown YAML fields. Restart to apply."""
+    p = Path(path)
+    with _SAVE_LOCK:
+        if p.is_symlink():
+            raise ValueError("edit symlinked configuration outside the web UI")
+        data = _parse(p.read_text(encoding="utf-8")) if p.exists() else {}
+        original = _from_mapping(data)
+        updates = {k: v for k, v in updates.items() if k in WRITABLE_FIELDS}
+        if "mode" in updates:
+            updates.setdefault("runtime_mode", updates.pop("mode"))
+        # Existing clients send a blank password field on every form submission.
+        # Omitted or blank keeps the key, explicit JSON null clears it.
+        if updates.get("api_key") == "":
+            del updates["api_key"]
+        data.update(updates)
+        if data.get("provider") == "ollama" and not data.get("base_url"):
+            data["base_url"] = "http://localhost:11434/v1"
+        candidate = _from_mapping(data)
+        _validate_fields(candidate)
+        changed_url = (candidate.base_url or "").rstrip("/") != (original.base_url or "").rstrip("/")
+        if _managed_key(original) and (changed_url or "api_key" in updates):
+            raise ValueError("edit base_url and environment-managed API keys outside the web UI")
+        if changed_url and original.api_key and "api_key" not in updates:
+            raise ValueError("provide a new api_key or explicitly clear it before changing base_url")
+        write_config_text(
+            p, yaml.safe_dump(data, sort_keys=False, allow_unicode=True), overwrite=True,
+        )
