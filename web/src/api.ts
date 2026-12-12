@@ -104,7 +104,7 @@ export const api = {
 
   // observe
   sessions: () => req("/v1/sessions"),
-  sessionMessages: (id: string) => req(`/v1/sessions/${id}/messages`),
+  sessionMessages: (id: string) => req(`/v1/sessions/${encodeURIComponent(id)}/messages`),
   memories: () => req("/v1/memories"),
   skills: () => req("/v1/skills"),
   metricsJson: () => req("/v1/metrics.json"),

@@ -18,11 +18,12 @@ HTTP = build_opener(ProxyHandler({}))
 
 
 @contextmanager
-def gateway(root: Path):
+def gateway(root: Path, *, desktop: bool = False):
     log = root / "startup.log"
+    args = ["start", "--no-browser"] if desktop else ["serve", "--config", "taiyi.yaml"]
     with log.open("w") as out, subprocess.Popen(
-        [CLI, "serve", "--config", "taiyi.yaml", "--port", "0"],
-        cwd=root, env=ENV, stdout=out, stderr=subprocess.STDOUT,
+        [CLI, *args, "--port", "0"],
+        cwd=root, env={**ENV, "HOME": str(root)}, stdout=out, stderr=subprocess.STDOUT,
     ) as proc:
         try:
             deadline = time.monotonic() + 30
@@ -36,7 +37,7 @@ def gateway(root: Path):
         finally:
             if proc.poll() is None:
                 proc.terminate()
-                proc.wait(timeout=10)
+                assert proc.wait(timeout=20) == 0
 
 
 def fetch(url, data=None):
@@ -68,6 +69,11 @@ def smoke(root: Path):
     with gateway(root) as url:
         messages = json.loads(fetch(url + "/v1/sessions/wheel-smoke/messages")[0])["messages"]
         assert any(m["role"] == "user" for m in messages)
+    with gateway(root, desktop=True) as url:
+        profile = json.loads(fetch(url + "/v1/config")[0])
+        assert Path(profile["config_path"]).resolve().is_relative_to(root.resolve())
+        assert profile["saved"]["provider"] == "offline"
+    subprocess.run([CLI, "doctor"], cwd=root, env={**ENV, "HOME": str(root)}, check=True, timeout=30)
     print("PASS: installed CLI, UI assets, Skill gates, simulation and restart persistence")
 
 

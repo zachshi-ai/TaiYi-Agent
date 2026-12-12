@@ -161,4 +161,8 @@ def make_server(
     # on the network) never freezes the whole gateway — which would make every
     # other request, including a config write-back, fail with "Failed to fetch".
     # The SQLite memory/iteration layers already open with check_same_thread=False.
-    return ThreadingHTTPServer((host, port), _make_handler(app, sd))
+    server = ThreadingHTTPServer((host, port), _make_handler(app, sd))
+    # Closing a CLI or desktop gateway waits for active requests. A daemon thread
+    # could otherwise be killed between executing an action and writing its audit.
+    server.daemon_threads = False
+    return server

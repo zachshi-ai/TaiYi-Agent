@@ -118,3 +118,45 @@ def test_http_round_trip(app):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+def test_busy_gateway_keeps_health_available_and_never_queues_a_second_task(app, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    entered = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def slow(payload):
+        calls.append(payload)
+        entered.set()
+        assert release.wait(5)
+        return 200, {"ok": True}
+
+    monkeypatch.setattr(app, "_tasks", slow)
+    with ThreadPoolExecutor(1) as pool:
+        first = pool.submit(app.handle, "POST", "/v1/tasks", {}, '{"prompt":"one"}')
+        try:
+            assert entered.wait(3)
+            for route in ("/v1/tasks", "/v1/chat/completions", "/v1/approvals/resolve"):
+                assert app.handle("POST", route, {}, "{}")[0] == 503
+            assert app.handle("GET", "/healthz", {}, "")[0] == 200
+        finally:
+            release.set()
+        assert first.result()[0] == 200
+    assert calls == [{"prompt": "one"}]
+    assert app.handle("POST", "/v1/tasks", {}, '{"prompt":"next"}')[0] == 200
+
+
+def test_session_names_roundtrip_through_url_encoding(app):
+    from urllib.parse import quote
+
+    name = "周报 / 需求 #1"
+    body = json.dumps({"prompt": "hello", "session_id": name})
+    assert app.handle("POST", "/v1/tasks", {}, body)[0] == 200
+    path = f"/v1/sessions/{quote(name, safe='')}/messages"
+    status, data = app.handle("GET", path, {}, "")
+    assert status == 200 and data["session_id"] == name and data["messages"]
+    for key in ("user_id", "session_id", "scenario", "operating_mode"):
+        invalid = json.dumps({"prompt": "hi", key: ["bad"]})
+        assert app.handle("POST", "/v1/tasks", {}, invalid)[0] == 400

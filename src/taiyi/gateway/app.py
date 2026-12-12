@@ -8,6 +8,8 @@ why the gateway is testable without binding a socket.
 from __future__ import annotations
 
 import json
+from threading import Lock
+from urllib.parse import unquote
 
 from taiyi.gateway.auth import AuthPolicy, RateLimiter
 from taiyi.gateway.core import Gateway
@@ -49,6 +51,9 @@ class GatewayApp:
         self.gateway = gateway
         self.auth = auth or AuthPolicy()
         self.rate = rate_limiter
+        # One local runtime owns one pair of SQLite connections. Do not queue
+        # additional mutations that might run after an HTTP client has timed out.
+        self._execution = Lock()
         # config_path is set by the CLI when the gateway was built from a config
         # file; PUT /v1/config writes back to it. None means "no config file to
         # write back to" (e.g. built from defaults/flags).
@@ -76,21 +81,35 @@ class GatewayApp:
         if not isinstance(payload, dict):
             return 400, {"error": "request body must be a JSON object"}
 
-        if method == "POST" and path == "/v1/tasks":
-            return self._tasks(payload)
-        if method == "POST" and path == "/v1/chat/completions":
-            return self._chat(payload)
+        if method == "POST" and path in ("/v1/tasks", "/v1/chat/completions"):
+            for key in ("scenario", "operating_mode", "session_id", "user_id"):
+                if key in payload and not isinstance(payload[key], str):
+                    if key in ("operating_mode", "scenario") and payload[key] is None:
+                        continue
+                    return 400, {"error": f"{key} must be a string"}
+        if method == "POST" and (
+            path in ("/v1/tasks", "/v1/chat/completions", "/v1/approvals/resolve")
+            or path.startswith("/v1/review/")
+        ):
+            if not self._execution.acquire(blocking=False):
+                return 503, {"error": "太一正在处理另一个任务。本次请求未执行，请稍后重试。"}
+            try:
+                if path == "/v1/tasks":
+                    return self._tasks(payload)
+                if path == "/v1/chat/completions":
+                    return self._chat(payload)
+                if path == "/v1/approvals/resolve":
+                    return self._resolve_approval(payload)
+                return self._resolve_review(path, payload)
+            finally:
+                self._execution.release()
         if method == "POST" and path == "/v1/review":
             return self._review(payload)
         if method == "GET" and path == "/v1/approvals":
             return self._list_approvals()
-        if method == "POST" and path == "/v1/approvals/resolve":
-            return self._resolve_approval(payload)
         # OODA Act gate: list pending rule/skill suggestions and resolve them.
         if method == "GET" and path == "/v1/review/pending":
             return self._list_review()
-        if method == "POST" and path.startswith("/v1/review/"):
-            return self._resolve_review(path, payload)
         # --- read-only browse endpoints for the web UI -------------------------
         if method == "GET" and path == "/v1/sessions":
             return self._list_sessions()
@@ -177,7 +196,7 @@ class GatewayApp:
             return 404, {"error": "approvals not enabled"}
         approval_id = payload.get("approval_id")
         decision = payload.get("decision")
-        if not approval_id or decision not in ("approve", "reject"):
+        if not isinstance(approval_id, str) or not approval_id or decision not in ("approve", "reject"):
             return 400, {"error": "need approval_id and decision=approve|reject"}
         try:
             ctx = self.gateway.runtime.resume(approval_id, approve=(decision == "approve"))
@@ -226,7 +245,7 @@ class GatewayApp:
         parts = path.strip("/").split("/")
         if len(parts) != 4 or parts[0] != "v1" or parts[1] != "sessions" or parts[3] != "messages":
             return 404, {"error": "not found"}
-        session_id = parts[2]
+        session_id = unquote(parts[2])
         return 200, {"session_id": session_id,
                      "messages": self.gateway.memory.get_messages(session_id)}
 
