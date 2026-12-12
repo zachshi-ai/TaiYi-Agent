@@ -6,6 +6,8 @@ for the default (packaged app) test. --source exercises the same flow on Linux.
 from __future__ import annotations
 
 import argparse
+import base64
+import importlib.util
 import json
 import os
 import re
@@ -70,7 +72,54 @@ def running(command, home):
         raise RuntimeError(f"Taiyi exited with status {proc.returncode}")
 
 
-def smoke(command, home: Path) -> None:
+def sample_pdf() -> bytes:
+    """A single-page PDF built with stdlib so only the app can provide the reader."""
+    stream = b"BT /F1 12 Tf 20 100 Td (Review the budget on Friday) Tj ET"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 5 0 R "
+        b"/Resources << /Font << /F1 4 0 R >> >> >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream),
+    ]
+    pdf = b"%PDF-1.4\n"
+    offsets = []
+    for number, obj in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf += b"%d 0 obj\n%s\nendobj\n" % (number, obj)
+    xref = len(pdf)
+    pdf += b"xref\n0 6\n0000000000 65535 f \n"
+    for offset in offsets:
+        pdf += b"%010d 00000 n \n" % offset
+    return pdf + b"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % xref
+
+
+def check_document(request, use_pdf: bool):
+    data = sample_pdf() if use_pdf else b"Review the budget on Friday"
+    filename = "财务例会.pdf" if use_pdf else "财务例会.txt"
+    runs = "/v1/workbench/runs"
+    task = request(runs, "POST", {
+        "mode": "local", "workflow": "outline", "prompt": "生成文档提纲",
+        "files": [{"name": filename, "data": base64.b64encode(data).decode("ascii")}],
+    })
+    path = runs + "/" + task["id"]
+    deadline = time.monotonic() + 15
+    while task["state"] in ("queued", "running") and time.monotonic() < deadline:
+        time.sleep(0.05)
+        task = request(path)
+    assert task["state"] == "completed", (task["state"], task["error"])
+    assert {"outline", "save_artifact"} <= {e.get("tool") for e in task["events"]}
+    output, = task["outputs"]
+    artifact = request(path + "/artifact", "POST", {"name": output["name"]})
+    assert artifact["name"] == "文档提纲.md"
+    assert filename in artifact["content"] and "Review the budget on Friday" in artifact["content"]
+    assert len(artifact["content"].encode()) == output["size"]
+    print(f"PASS: real document import ({filename}), outline and download")
+    return path, artifact
+
+
+def smoke(command, home: Path, *, use_pdf: bool = True) -> None:
     support = home / "Library" / "Application Support" / "Taiyi"
     path = support / "taiyi.yaml"
     with running(command, home) as request:
@@ -88,6 +137,7 @@ def smoke(command, home: Path) -> None:
             assert data.strip() and data != html, f"Missing asset {name}"
         skills = request("/v1/skills")["skills"]
         assert any(s["name"] == "git_safe_commit" and s["runtime_eligible"] for s in skills)
+        run_path, artifact = check_document(request, use_pdf)
         task = request("/v1/tasks", "POST", {"prompt": "commit my changes"})
         assert task["state"] == "SIMULATED" and task["execution_environment"] == "mock"
         held = request("/v1/tasks", "POST", {"prompt": "帮我生成上周周报", "scenario": "ops.report"})
@@ -101,6 +151,7 @@ def smoke(command, home: Path) -> None:
     with running(command, home) as request:
         assert request("/v1/config")["operating_mode"] == "efficiency"
         assert request("/v1/report")["tasks"] >= 1
+        assert request(run_path + "/artifact", "POST", {"name": artifact["name"]}) == artifact
         assert request("/v1/approvals")["pending"] == [dict(pending[0], recovered=True)]
         resumed = request("/v1/approvals/resolve", "POST", {
             "approval_id": held["approval_id"], "decision": "approve",
@@ -123,4 +174,6 @@ if __name__ == "__main__":
     else:
         command = [str(args.app.resolve() / "Contents" / "MacOS" / "Taiyi")]
     with tempfile.TemporaryDirectory(prefix="taiyi install ") as directory:
-        smoke(command, Path(directory).resolve())
+        # The DMG always includes PDF support. A source-only checkout may omit it.
+        use_pdf = not args.source or importlib.util.find_spec("pypdf") is not None
+        smoke(command, Path(directory).resolve(), use_pdf=use_pdf)

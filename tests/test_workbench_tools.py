@@ -156,3 +156,26 @@ def test_search_preserves_real_snippet_and_read_marks_long_lines():
     files = {"memo.txt": "ß" * 9000 + "Task"}
     assert "Task" in execute("search", {"query": "task"}, files)
     assert "已截断" in execute("read_file", {"name": "memo.txt"}, files)
+
+
+@pytest.mark.parametrize(("item", "owner", "when"), [
+    ("张三负责周五前提交清单。", "张三", "周五"),
+    ("请王琳在周五前完成联调", "王琳", "周五"),
+    ("陈哲负责下周一提交报价单", "陈哲", "下周一"),
+    ("由王琳负责整理测试报告，截止 2026-12-16。", "王琳", "2026-12-16"),
+    ("麻烦 @Alex 在明天上午10点前发送邀请", "Alex", "明天上午10点"),
+    ("李明负责跟进审批。", "李明", "未注明"),
+])
+def test_spoken_assignment_without_explicit_todo(item, owner, when):
+    report = _run("extract_actions", "产品周会\n- " + item, "会议.md")
+    assert item in report
+    assert f"| {owner} | {when} | 第 2 行 |" in report
+
+
+@pytest.mark.parametrize("item", [
+    "张三不负责周五前提交清单。", "陈哲负责下周一提交报价单吗？", "请问张三在周五前完成联调了吗？",
+    "王琳负责提交了报告。", "陈哲负责采购业务。", "周五前提交清单。", "由谁负责完成联调？",
+    "如果王琳负责周五前完成联调，其他人就不用参与了。",
+])
+def test_questions_negations_and_general_roles_are_not_assignments(item):
+    assert "未找到" in _run("extract_actions", item, "会议.md")

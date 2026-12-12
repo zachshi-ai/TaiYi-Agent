@@ -1,6 +1,7 @@
 """Run with a clean venv's Python after installing the wheel, without pytest or Node."""
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -40,12 +41,36 @@ def gateway(root: Path, *, desktop: bool = False):
                 assert proc.wait(timeout=20) == 0
 
 
-def fetch(url, data=None):
+def fetch(url, data=None, *, expected=200):
     req = Request(url, data=json.dumps(data).encode() if data is not None else None,
                   headers={"Content-Type": "application/json"})
     with HTTP.open(req, timeout=15) as res:
-        assert res.status == 200
+        assert res.status == expected
         return res.read(), res.headers.get_content_type()
+
+
+def check_table(url: str) -> tuple[str, str]:
+    """A real CSV job requires neither a configured model nor PDF dependencies."""
+    table = "部门,金额\n 研发,10\n研发,10\n客服,7\n研发,12\n".encode()
+    runs = url + "/v1/workbench/runs"
+    task = json.loads(fetch(runs, {
+        "mode": "local", "workflow": "auto", "prompt": "清洗表格并按部门汇总金额",
+        "files": [{"name": "费用记录.csv", "data": base64.b64encode(table).decode("ascii")}],
+    }, expected=202)[0])
+    path = "/v1/workbench/runs/" + task["id"]
+    deadline = time.monotonic() + 15
+    while task["state"] in ("queued", "running") and time.monotonic() < deadline:
+        time.sleep(0.05)
+        task = json.loads(fetch(url + path)[0])
+    assert task["state"] == "completed", (task["state"], task["error"])
+    assert {"csv_profile", "csv_clean", "save_artifact"} <= {e.get("tool") for e in task["events"]}
+    assert {o["name"] for o in task["outputs"]} == {"清洗结果-01.csv", "数据分析.md"}
+    artifact = path + "/artifact"
+    cleaned = json.loads(fetch(url + artifact, {"name": "清洗结果-01.csv"})[0])
+    assert cleaned["content"].splitlines() == ["部门,金额", "研发,10", "客服,7", "研发,12"]
+    report = json.loads(fetch(url + artifact, {"name": "数据分析.md"})[0])
+    assert "研发 | 2 | 0 | 22" in report["content"] and "费用记录.csv" in report["content"]
+    return artifact, report["content"]
 
 
 def smoke(root: Path):
@@ -63,6 +88,7 @@ def smoke(root: Path):
             assert body and ("javascript" in mime if asset.endswith(".js") else mime == "text/css")
         skills = json.loads(fetch(url + "/v1/skills")[0])["skills"]
         assert "git_safe_commit" in {s["name"] for s in skills if s["runtime_eligible"]}
+        artifact, report = check_table(url)
         task = json.loads(fetch(url + "/v1/tasks", {"prompt": "commit my changes"})[0])
         assert (task["state"], task["execution_environment"]) == ("SIMULATED", "mock")
         fetch(url + "/v1/tasks", {"prompt": "hello", "session_id": "wheel-smoke"})
@@ -71,6 +97,7 @@ def smoke(root: Path):
         pending = json.loads(fetch(url + "/v1/approvals")[0])["pending"]
         assert [p["approval_id"] for p in pending] == [held["approval_id"]]
     with gateway(root) as url:
+        assert json.loads(fetch(url + artifact, {"name": "数据分析.md"})[0])["content"] == report
         messages = json.loads(fetch(url + "/v1/sessions/wheel-smoke/messages")[0])["messages"]
         assert any(m["role"] == "user" for m in messages)
         assert json.loads(fetch(url + "/v1/approvals")[0])["pending"] == [dict(pending[0], recovered=True)]
@@ -86,7 +113,7 @@ def smoke(root: Path):
         assert Path(profile["config_path"]).resolve().is_relative_to(root.resolve())
         assert profile["saved"]["provider"] == "offline"
     subprocess.run([CLI, "doctor"], cwd=root, env={**ENV, "HOME": str(root)}, check=True, timeout=30)
-    print("PASS: installed CLI, UI assets, Skill gates, simulation, approval recovery and persistence")
+    print("PASS: installed CLI, UI assets, Skill gates, simulation, CSV export, approval recovery and persistence")
 
 
 if __name__ == "__main__":

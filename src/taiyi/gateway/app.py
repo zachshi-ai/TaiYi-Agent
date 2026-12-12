@@ -58,6 +58,8 @@ class GatewayApp:
         # One local runtime owns one pair of SQLite connections. Do not queue
         # additional mutations that might run after an HTTP client has timed out.
         self._execution = Lock()
+        self._workbench = None
+        self._workbench_lock = Lock()
         # config_path is set by the CLI when the gateway was built from a config
         # file; PUT /v1/config writes back to it. None means "no config file to
         # write back to" (e.g. built from defaults/flags).
@@ -84,6 +86,13 @@ class GatewayApp:
             return 400, {"error": "invalid json"}
         if not isinstance(payload, dict):
             return 400, {"error": "request body must be a JSON object"}
+
+        if path.startswith("/v1/workbench/"):
+            with self._workbench_lock:
+                if self._workbench is None:
+                    from taiyi.workbench.service import Workbench
+                    self._workbench = Workbench(self.gateway)
+            return self._workbench.handle(method, path.removeprefix("/v1/workbench"), payload)
 
         if method == "POST" and path in ("/v1/tasks", "/v1/chat/completions"):
             for key in ("scenario", "operating_mode", "session_id", "user_id"):

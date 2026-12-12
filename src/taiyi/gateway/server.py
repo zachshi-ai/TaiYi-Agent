@@ -62,7 +62,13 @@ def _make_handler(app: GatewayApp, static_dir: Path | None = None):
             if not raw.isascii() or not raw.isdecimal():
                 return self._error(400, "invalid content length")
             raw = raw.lstrip("0") or "0"
-            if len(raw) > len(str(_MAX_BODY_BYTES)) or int(raw) > _MAX_BODY_BYTES:
+            path = self.path.split("?", 1)[0]
+            limit = _MAX_BODY_BYTES
+            if method == "POST" and path == "/v1/workbench/runs":
+                if not app.auth.authorize(self.headers):
+                    return self._error(401, "unauthorized")
+                limit = 17 * 1024 * 1024  # 12 MiB attachments in base64, plus metadata
+            if len(raw) > len(str(limit)) or int(raw) > limit:
                 return self._error(413, "request body too large")
             length = int(raw)
             try:
@@ -75,7 +81,6 @@ def _make_handler(app: GatewayApp, static_dir: Path | None = None):
             except TimeoutError:
                 return self._error(408, "request body timed out")
 
-            path = self.path.split("?", 1)[0]
             if method == "OPTIONS":
                 return self._respond(204, b"", "text/plain")
             if method == "GET" and static_dir is not None and not path.startswith(_API_PREFIXES):

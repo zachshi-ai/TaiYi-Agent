@@ -205,7 +205,6 @@ def _outline(name: str, text: str) -> str:
 
 _ACTION = re.compile(
     r"(?:(?:^|[\s:：])TODO\b|\bACTION ITEM\b|\[\s\]|^(?:待办(?:事项)?|行动项|下一步|@\S+\s+to\b)|负责人[：:]|"
-    r"[\u4e00-\u9fffA-Za-z]负责(?:完成|跟进|提交|整理|确认|对接|安排|推进|更新|检查|交付|落实)|"
     r"\b(?:owner|assignee)\s*[:=])", re.I,
 )
 _SECTION = re.compile(r"^(?:待办事项|待办|行动项|下一步|todos?|action items?)\s*[:：]?$", re.I)
@@ -226,6 +225,32 @@ _DUE = re.compile(
 )
 
 
+# An assignment needs a named subject and a concrete deliverable verb.
+# A date alone (e.g. the meeting date) is never evidence of a deadline.
+_ASSIGNMENT = re.compile(
+    r"^(?:(?:TODO|行动项|待办)\s{0,4}[:：]\s{0,4}|\[\s\]\s{0,4})?"
+    r"(?P<request>请由|请|麻烦|由)?\s{0,4}@?"
+    r"(?P<who>[\u4e00-\u9fff]{2,4}?|[A-Za-z][A-Za-z.-]{0,30})\s{0,4}"
+    r"(?P<lead>负责)?\s{0,4}"
+    r"(?:(?:最晚)?(?:于|在)?\s{0,4}(?P<when>" + _DATE + r")\s{0,4}(?:以前|之前|前)?\s{0,4})?"
+    r"(?:完成|跟进|提交|整理|确认|对接|安排|推进|更新|检查|交付|落实|发送|提供|输出|补齐|反馈|同步|发布)"
+    r"(?!了|过)(?=[^，。！？、；\s])", re.I,
+)
+
+
+def _assignment(item: str) -> re.Match | None:
+    match = _ASSIGNMENT.match(item)
+    if not match or not (match["lead"] or match["request"]):
+        return None
+    if not match["lead"] and not match["when"]:
+        return None
+    if re.search(r"[?？]|是否|不再|无需|不用|不必|不要|未确认|如果|假设|已完成|已取消|待确认", item):
+        return None
+    if re.search(r"^(?:请问|问|讨论|例如|建议|预计|此前|昨天)|(?:谁|不|未|没|曾|已|可能|能否|暂时)$", match["who"]):
+        return None
+    return match
+
+
 def _actions(name: str, text: str) -> str:
     def rows():
         section = False
@@ -243,12 +268,15 @@ def _actions(name: str, text: str) -> str:
                 continue
             if re.match(r"^(?:\[[xX✓]\]|DONE\b|已完成|已取消|暂无|无待办|无行动项)", item, re.I):
                 continue
-            if not ((section and item != line) or _ACTION.search(item)):
+            assignment = _assignment(item)
+            if not (assignment or (section and item != line) or _ACTION.search(item)):
                 continue
             owner = _OWNER.search(item)
             due = _DUE.search(item)
-            who = owner[owner.lastindex] if owner else "未注明"
+            who = assignment["who"] if assignment else (owner[owner.lastindex] if owner else "未注明")
             when = due[due.lastindex].strip() if due else "未注明"
+            if not due and assignment and assignment["when"]:
+                when = assignment["when"].strip()
             if hits == 0:
                 yield f"## {_md(name)} · 候选行动项\n\n| 行动项原文 | 负责人 | 期限 | 来源 |\n|---|---|---|---|"
             hits += 1
