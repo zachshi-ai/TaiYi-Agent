@@ -1,19 +1,10 @@
-"""Thin stdlib HTTP transport over GatewayApp.
-
-http.server is deliberate: zero dependencies, fine for single-machine/MVP use.
-A FastAPI/uvicorn transport can wrap the same GatewayApp later for scale; the app
-logic does not change.
-
-Static file serving (for the bundled web UI) is handled HERE, in the transport
-layer, before any request reaches ``app.handle``. This keeps ``app.handle``'s
-``(status, dict|str)`` contract purely about the JSON API — static bytes never
-flow through it. The web UI's build output (``web/dist``) is served same-origin,
-so no CORS is needed.
-"""
+"""Local stdlib HTTP transport over GatewayApp, including the same-origin UI."""
 from __future__ import annotations
 
 import json
+import logging
 import mimetypes
+import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -21,75 +12,125 @@ from taiyi.gateway.app import GatewayApp
 
 # API paths are always handled by app.handle; only non-API GETs may be static.
 _API_PREFIXES = ("/v1/", "/healthz", "/metrics")
+_MAX_BODY_BYTES = 1024 * 1024
+_IO_TIMEOUT = 15.0
+_LOG = logging.getLogger(__name__)
 
 
-def _guess_content_type(path: Path) -> str:
-    ctype, _ = mimetypes.guess_type(str(path))
-    return ctype or "application/octet-stream"
+def _same_origin(headers, *, authenticated: bool) -> bool:
+    """Browser writes must come from the UI. Native API clients can omit Origin.
+
+    On an open local gateway, also reject foreign Host names even if Origin
+    matches them. Authenticated deployments can use a TLS proxy preserving Host.
+    """
+    hosts = headers.get_all("Host", [])
+    if len(hosts) != 1 or not hosts[0]:
+        return False
+    host = hosts[0].lower()
+    if not authenticated and not re.fullmatch(
+        r"(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d{1,5})?", host
+    ):
+        return False
+    origins = headers.get_all("Origin", [])
+    if not origins:
+        return True
+    if len(origins) != 1:
+        return False
+    origin = origins[0].lower()
+    return origin == f"http://{host}" or (authenticated and origin == f"https://{host}")
 
 
 def _make_handler(app: GatewayApp, static_dir: Path | None = None):
     class Handler(BaseHTTPRequestHandler):
-        def _dispatch(self, method: str) -> None:
-            # Static files: only GET, only when a static_dir is configured, and
-            # only for paths that are NOT API routes. This branch returns bytes
-            # with a real Content-Type and never calls app.handle.
-            if method == "GET" and static_dir is not None:
-                raw = self.path.split("?", 1)[0]
-                if not raw.startswith(_API_PREFIXES):
-                    served = self._serve_static(raw)
-                    if served:
-                        return
+        # Socket inactivity timeout, independent of how long a model takes.
+        timeout = _IO_TIMEOUT
 
-            length = int(self.headers.get("Content-Length") or 0)
-            body = self.rfile.read(length).decode("utf-8") if length else ""
+        def _dispatch(self, method: str) -> None:
+            if not _same_origin(self.headers, authenticated=app.auth.enabled):
+                return self._error(403, "invalid host or origin")
+            if method in ("POST", "PUT") and self.headers.get("Sec-Fetch-Site") in (
+                "cross-site", "same-site",
+            ):
+                return self._error(403, "cross-origin request")
+
+            # This HTTP/1.0 transport handles only fixed-length bodies. Validate
+            # framing before allocating memory, reading bytes or calling the app.
+            lengths = self.headers.get_all("Content-Length", ["0"])
+            if "Transfer-Encoding" in self.headers or len(lengths) != 1:
+                return self._error(400, "invalid request framing")
+            raw = lengths[0].strip(" \t")
+            if not raw.isascii() or not raw.isdecimal():
+                return self._error(400, "invalid content length")
+            raw = raw.lstrip("0") or "0"
+            if len(raw) > len(str(_MAX_BODY_BYTES)) or int(raw) > _MAX_BODY_BYTES:
+                return self._error(413, "request body too large")
+            length = int(raw)
+            try:
+                buf = self.rfile.read(length) if length else b""
+                if len(buf) != length:
+                    return self._error(400, "incomplete request body")
+                body = buf.decode("utf-8")
+            except UnicodeDecodeError:
+                return self._error(400, "request body must be UTF-8")
+            except TimeoutError:
+                return self._error(408, "request body timed out")
+
             path = self.path.split("?", 1)[0]
+            if method == "OPTIONS":
+                return self._respond(204, b"", "text/plain")
+            if method == "GET" and static_dir is not None and not path.startswith(_API_PREFIXES):
+                return self._serve_static(path)
             try:
                 status, data = app.handle(method, path, self.headers, body)
-            except Exception as exc:  # noqa: BLE001
-                # Never let a handler exception drop the connection with no
-                # response — the browser would show a bare "Failed to fetch"
-                # with no clue. Return a 500 with the error instead.
-                status = 500
-                data = {"error": f"{type(exc).__name__}: {exc}"}
-            if isinstance(data, str):  # e.g. Prometheus /metrics text
-                payload = data.encode("utf-8")
-                content_type = "text/plain; version=0.0.4"
-            else:
-                payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
-                content_type = "application/json"
+                if isinstance(data, str):  # e.g. Prometheus /metrics text
+                    payload = data.encode("utf-8")
+                    content_type = "text/plain; version=0.0.4"
+                else:
+                    payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
+                    content_type = "application/json"
+            except Exception as exc:
+                # Provider exceptions can include credentials, paths or prompts.
+                _LOG.error("Gateway request failed (%s)", type(exc).__name__)
+                return self._error(500, "internal server error")
             self._respond(status, payload, content_type)
 
-        def _respond(self, status: int, payload: bytes, content_type: str) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
+        def _error(self, status: int, message: str) -> None:
+            self._respond(status, json.dumps({"error": message}).encode(), "application/json")
 
-        def _serve_static(self, raw_path: str) -> bool:
-            """Serve a file from static_dir. SPA fallback: unknown paths return
-            index.html so client-side routing works. Returns True if served."""
-            rel = raw_path.lstrip("/")
-            # Prevent path traversal: resolve and verify it stays under static_dir.
-            target = (static_dir / rel).resolve() if rel else static_dir / "index.html"
+        def _respond(self, status: int, payload: bytes, content_type: str) -> None:
             try:
-                target.relative_to(static_dir.resolve())
-            except ValueError:
-                self._respond(403, b'{"error":"forbidden"}', "application/json")
-                return True
-            if target.is_file():
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+                self.wfile.write(payload)
+            except (ConnectionError, TimeoutError):
+                # A client may have disconnected during a long-running task.
+                self.close_connection = True
+
+        def _serve_static(self, path: str) -> None:
+            # Check the resolved path of the SPA fallback too. Missing build
+            # assets must not appear as successful responses containing HTML.
+            rel = path.lstrip("/")
+            try:
+                target = (static_dir / rel).resolve()
+                if not target.is_relative_to(static_dir):
+                    return self._error(403, "forbidden")
+                if not target.is_file() and not rel.startswith("assets/"):
+                    target = (static_dir / "index.html").resolve()
+                    if not target.is_relative_to(static_dir):
+                        return self._error(403, "forbidden")
+                if not target.is_file():
+                    return self._error(404, "not found")
                 payload = target.read_bytes()
-                self._respond(200, payload, _guess_content_type(target))
-                return True
-            # SPA fallback: any non-file, non-API path serves the app shell so
-            # the React router can take over (e.g. /approvals, /ooda).
-            index = static_dir / "index.html"
-            if index.is_file():
-                payload = index.read_bytes()
-                self._respond(200, payload, "text/html; charset=utf-8")
-                return True
-            return False
+            except (OSError, RuntimeError, ValueError):
+                return self._error(404, "not found")
+            ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
+            self._respond(200, payload, ctype)
 
         def do_GET(self) -> None:
             self._dispatch("GET")
@@ -101,10 +142,7 @@ def _make_handler(app: GatewayApp, static_dir: Path | None = None):
             self._dispatch("PUT")
 
         def do_OPTIONS(self) -> None:
-            # Same-origin UI needs no CORS, but answer OPTIONS gracefully anyway.
-            self.send_response(204)
-            self.send_header("Content-Length", "0")
-            self.end_headers()
+            self._dispatch("OPTIONS")
 
         def log_message(self, *args) -> None:  # keep the test/CLI output clean
             pass
