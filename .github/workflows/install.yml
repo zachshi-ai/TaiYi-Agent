@@ -1,0 +1,87 @@
+name: Installable builds
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, feat/installable-runtime]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wheel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Check that tracked web assets match the sources
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+          test -z "$(git status --porcelain -- dist)"
+      - name: Build wheel from sdist and install into an empty environment
+        run: |
+          python -m pip install build
+          python -m build
+          python -m venv "$RUNNER_TEMP/clean"
+          "$RUNNER_TEMP/clean/bin/python" -m pip install dist/*.whl
+          "$RUNNER_TEMP/clean/bin/python" -I deploy/smoke_install.py
+      - name: Test browser login, simulation and configuration
+        run: |
+          source "$RUNNER_TEMP/clean/bin/activate"
+          python -m pip install playwright
+          python -m playwright install --with-deps chromium
+          python -I web/tests/smoke.py
+      - name: Compute distribution checksums
+        working-directory: dist
+        run: sha256sum *.whl *.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Taiyi-Python
+          path: dist/
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and verify the unsigned disk image
+        run: bash deploy/macos/build.sh --dmg
+      - name: Exercise the installed app from the disk image
+        run: |
+          mount="$RUNNER_TEMP/taiyi"
+          mkdir -p "$mount"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" dist/Taiyi.dmg
+          trap 'hdiutil detach "$mount"' EXIT
+          ditto "$mount/Taiyi.app" "$RUNNER_TEMP/Taiyi.app"
+          python3 deploy/macos/smoke.py --app "$RUNNER_TEMP/Taiyi.app"
+          (cd dist && shasum -a 256 Taiyi.dmg > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Taiyi-macOS-${{ runner.arch }}-unsigned
+          path: |
+            dist/Taiyi.dmg
+            dist/SHA256SUMS
+          if-no-files-found: error
