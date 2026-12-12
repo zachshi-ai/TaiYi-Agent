@@ -1,8 +1,8 @@
 # 太一 / The One (Taiyi)
 
-**0.2.0rc2 · single-user preview** · [Install and upgrade (中文)](./安装使用指南.md) · [Download tested builds](https://github.com/zachshi-ai/TaiYi-Agent/actions/workflows/install.yml) · [Mac guide](./deploy/macos/README.md)
+**0.3.0rc1 · single-user preview** · [Install and upgrade (中文)](./安装使用指南.md) · [Download tested builds](https://github.com/zachshi-ai/TaiYi-Agent/actions/workflows/install.yml) · [Mac guide](./deploy/macos/README.md)
 
-Download the Apple Silicon DMG or Python wheel from a successful build. The DMG lacks Developer ID signing and notarization. After a Python install, run `taiyi start` to create a local profile and open the UI. The default is offline simulation. Pending approvals now survive restarts with the same local profile. A running external action is never retried automatically after a crash.
+Download the Apple Silicon DMG or Python wheel from a successful build. The DMG lacks Developer ID signing and notarization. After a Python install, run `taiyi start` to create a local profile and open the UI. The home page processes selected files offline. Try the expense example and download the cleaned Excel workbook and Word report. Configure an OpenAI-compatible model, restart and select 模型 Agent for a tool-calling loop with follow-ups. The plugin page supports JSON tool sequences and single-file instruction skills. The separate Chat executor still defaults to simulation.
 
 > © 2026 zachshi-ai · 保留所有权利 · 仅限学术研究与非商业性使用,禁止任何商业用途;商业授权需作者书面许可。
 
@@ -45,13 +45,9 @@ model **cannot bypass**, rather than rules it is merely asked to remember.
 
 ## Current status
 
-**The 17-module skeleton and the core vertical paths are built; Taiyi is an L3
-production prototype evolving toward L4.** Governance, permits, ReAct, sandboxing,
-validation, audit, and human resume have runnable implementations, and a real LLM
-path has been verified with DeepSeek. The default mock executor and deferred
-business connectors remain explicit non-production boundaries: green tests are
-not treated as proof of real-world task quality.
-A request enters via the CLI, HTTP, or the bundled web UI, is anchored to a
+The file workbench runs bounded local workflows or up to 12 model rounds on selected documents. It records tool use, supports cancellation and stores results in a private local SQLite database. An interrupted job requires a manual restart. The model interface is tested with a local HTTP fixture. Provider quality and model-generated conclusions need independent review.
+
+The sections below describe the separate governed task runtime. The business connectors remain incomplete. A request entering the task runtime via CLI, HTTP or the Chat page is anchored to a
 business goal, matched to a scenario, planned (rule- or LLM-driven), gated
 step-by-step by governance, given a second-opinion review by the expert
 committee, executed by the configured backend only when cleared, independently

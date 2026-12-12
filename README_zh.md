@@ -1,8 +1,13 @@
 # 太一 / The One (Taiyi)
 
-**0.2.0rc2 · 单机试用版**　[安装、升级与回退](./安装使用指南.md) · [下载构建产物](https://github.com/zachshi-ai/TaiYi-Agent/actions/workflows/install.yml) · [使用许可](./LICENSE)
+**0.3.0rc1 · 单机试用版**　[安装、升级与回退](./安装使用指南.md) · [下载构建产物](https://github.com/zachshi-ai/TaiYi-Agent/actions/workflows/install.yml) · [使用许可](./LICENSE)
 
-在成功的构建记录中下载 Apple Silicon Mac 安装包或 Python wheel。Mac 应用尚无 Apple Developer ID 签名和公证。Python 安装后运行 `taiyi start`，首次启动会创建个人配置并打开工作台。默认离线模拟，发送“模拟提交代码”示例会看到 `SIMULATED`。使用相同配置和数据目录重启后可继续人工审批。中断时已在进行的外部操作不会自动重试。
+在成功的构建记录中下载 Apple Silicon Mac 安装包或 Python wheel。Mac 应用尚无 Apple Developer ID 签名和公证。Python 安装后运行 `taiyi start`，首次启动会创建个人配置并打开工作台。先点「费用示例 → 开始执行」，下载清洗后的 Excel 明细和 Word 分析报告。
+
+- **本地工具**可提取会议行动项、分析表格、检索多份文件、对比版本和整理提纲。无需密钥。
+- **模型 Agent** 可按任务调用多个工具、基于实际结果继续处理并生成文件。在「配置」填入 DeepSeek 或其他兼容服务，保存重启后在工作台选择「模型 Agent」。
+- **插件**可导入组合工具的太一 JSON 清单，也可导入只含指令的单文件 SKILL.md。暂不兼容 DeepSeek Harness 的插件包。
+- **对话**保留原有受控任务与审批功能。该入口默认模拟外部操作。
 
 > 一个面向*确定性*生产任务（代码、交易、合规、流程执行）的 Agent Harness / Agent OS 原型。它存在的理由是一个设计决策：**治理权与调度权物理分离。** 一个既干活又给自己验收的模块，有动机跳过验收以加快完成——太一用设计消除了这个动机。
 >
@@ -35,11 +40,15 @@
 
 ## 当前状态
 
-**17 个模块的代码骨架与核心链路已经建成，目前是向 L4 演进的 L3 生产原型。** 治理、permit、ReAct、沙箱、验证、审计和人工恢复均有可运行实现；真实 LLM 端到端路径也已用 DeepSeek 验证。默认 `mock` executor 和尚未接入的业务 connector 仍是明确的非生产边界，不能拿测试全绿代替真实业务验收。
+工作台适合单用户本机试用。工作台任务会检查工具使用权限，记录步骤和输出。完成状态表示程序执行结束，内容的准确性仍需复核。当前工作台的模型联调使用模拟兼容接口，未使用真实 DeepSeek 账号验收。
 
-一个请求经 CLI、HTTP 或内置 Web UI 进入后，会匹配场景和生产级 Skill，解析质量/平衡/效率运行策略，在任何规划或执行前冻结不可变 Task Contract（包括 Git remote/ref、退款金额等任务参数），再逐步通过治理闸门执行。独立验证观察完整工具调用而非只有工具名，并产生绑定 Contract、检查器类型和当前产物摘要的 Evidence Ledger；完成控制器只有在当前产物的全部必过标准得到证据后才允许成功终态。若工具动作由无副作用 `mock` 执行，即使 Harness 检查全过也只能进入 `SIMULATED`；只有非 mock 执行才可进入 `COMPLETED`。模拟任务不会作为真实交付写入长期完成记忆、价值评分或 Skill 沉淀。失败证据会回灌下一轮规划，而不是重复原计划。轨迹进入 OODA 外循环，规则/Skill 建议仍须人审并在下次启动生效。详细设计见 [`learning/docs/05_Immutable_Acceptance_Contracts.md`](./learning/docs/05_Immutable_Acceptance_Contracts.md)。
+### 对话、CLI 和任务接口
 
-Skill 准入不再等同于“有一份完整 Markdown”：每个 Skill 至少需要 3 个自动案例，内置 3 个 Skill 的 9 个案例会真实经过当前治理、调度与验证链路，全部通过后生成绑定 Skill 内容的发布锁；网关装载时还会在当前代码上再次运行。当前证据环境明确是 `mock`，成功动作案例也必须期待 `SIMULATED`，只证明 Harness 行为，不代表 SQL、通知、退款等真实 Connector 已生产就绪。详细设计见 [`learning/docs/03_Executable_Skill_Quality_Gates.md`](./learning/docs/03_Executable_Skill_Quality_Gates.md)。
+以下介绍对话任务的执行和验收机制。工作台的文件操作和模型技能有单独的范围与限制，详见[工作台说明](./安装使用指南.md#第一次使用)。
+
+来自 CLI、任务接口和「对话」页的请求，会匹配场景和生产级 Skill，解析质量/平衡/效率运行策略，在任何规划或执行前冻结不可变 Task Contract（包括 Git remote/ref、退款金额等任务参数），再逐步通过治理闸门执行。独立验证观察完整工具调用而非只有工具名，并产生绑定 Contract、检查器类型和当前产物摘要的 Evidence Ledger；完成控制器只有在当前产物的全部必过标准得到证据后才允许成功终态。若工具动作由无副作用 `mock` 执行，即使 Harness 检查全过也只能进入 `SIMULATED`；只有非 mock 执行才可进入 `COMPLETED`。模拟任务不会作为真实交付写入长期完成记忆、价值评分或 Skill 沉淀。失败证据会回灌下一轮规划，而不是重复原计划。轨迹进入 OODA 外循环，规则/Skill 建议仍须人审并在下次启动生效。详细设计见 [`learning/docs/05_Immutable_Acceptance_Contracts.md`](./learning/docs/05_Immutable_Acceptance_Contracts.md)。
+
+对话任务的生产级 Skill 至少需要 3 个自动案例，内置 3 个 Skill 的 9 个案例会真实经过当前治理、调度与验证链路，全部通过后生成绑定 Skill 内容的发布锁；网关装载时还会在当前代码上再次运行。当前证据环境明确是 `mock`，成功动作案例也必须期待 `SIMULATED`，只证明 Harness 行为，不代表 SQL、通知、退款等真实 Connector 已生产就绪。详细设计见 [`learning/docs/03_Executable_Skill_Quality_Gates.md`](./learning/docs/03_Executable_Skill_Quality_Gates.md)。
 
 ### 三种运行模式
 

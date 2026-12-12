@@ -9,4 +9,4 @@ Module 1 (this release): the Governance Core — rules-as-data, deterministic
 gates, fail-closed verdicts, and a tamper-evident audit log.
 """
 
-__version__ = "0.2.0rc2"
+__version__ = "0.3.0rc1"
