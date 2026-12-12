@@ -336,7 +336,7 @@ class AgentRuntime:
             # "git" call, silently bypassing governance (断裂点 2).
             from taiyi.tools.registry import normalize_tool_name
             normalized = normalize_tool_name(call.tool)
-            step_obj = PlanStep(tool=normalized, args=list(call.args))
+            step_obj = PlanStep.from_model(normalized, call.args)
             self._record(
                 ctx,
                 RunPhase.AWAITING_PERMIT,
@@ -363,12 +363,12 @@ class AgentRuntime:
                     state=TaskState.REJECTED,
                     reason=permit.reason,
                 )
-                self.audit.append("task_rejected", task_id=ctx.task_id, tool=call.tool, reason=permit.reason)
+                self.audit.append("task_rejected", task_id=ctx.task_id, tool=step_obj.tool, reason=permit.reason)
                 return
             if permit.verdict is Verdict.NEEDS_REVIEW:
                 ctx.approval_id = permit.approval_id
                 ctx.final_output = f"suspended for human review (approval_id={permit.approval_id}): {permit.reason}"
-                self.audit.append("task_needs_review", task_id=ctx.task_id, tool=call.tool, approval_id=permit.approval_id)
+                self.audit.append("task_needs_review", task_id=ctx.task_id, tool=step_obj.tool, approval_id=permit.approval_id)
                 continuation = (
                     agent_continuation(
                         permit.approval_id,
@@ -393,7 +393,7 @@ class AgentRuntime:
                     # review); held_index records its position.
                     pending = PendingApproval(
                         approval_id=permit.approval_id, task_id=ctx.task_id,
-                        tool=call.tool, reason=permit.reason, scenario=ctx.scenario,
+                        tool=step_obj.tool, reason=permit.reason, scenario=ctx.scenario,
                         ctx=ctx, held_index=len(ctx.step_results) - 1, steps=[],
                         messages=list(messages),
                     )
@@ -413,7 +413,7 @@ class AgentRuntime:
                 ctx.final_output = (
                     f"suspended for human review (approval_id={permit.approval_id}): {permit.reason}"
                 )
-                self.audit.append("task_needs_review", task_id=ctx.task_id, tool=call.tool,
+                self.audit.append("task_needs_review", task_id=ctx.task_id, tool=step_obj.tool,
                                    approval_id=permit.approval_id, source="committee")
                 continuation = (
                     agent_continuation(
@@ -435,7 +435,7 @@ class AgentRuntime:
                 if self.approvals is not None and permit.approval_id:
                     pending = PendingApproval(
                         approval_id=permit.approval_id, task_id=ctx.task_id,
-                        tool=call.tool, reason=permit.reason, scenario=ctx.scenario,
+                        tool=step_obj.tool, reason=permit.reason, scenario=ctx.scenario,
                         ctx=ctx, held_index=len(ctx.step_results) - 1, steps=[],
                         messages=list(messages),
                     )

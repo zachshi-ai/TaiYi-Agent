@@ -64,7 +64,7 @@ class LLMPlanner:
             messages.append(LLMMessage("system", context))
         messages.append(LLMMessage("user", prompt))
         resp = provider.complete(messages)
-        steps = [PlanStep(tool=tc.tool, args=list(tc.args)) for tc in resp.tool_calls]
+        steps = [PlanStep.from_model(tc.tool, tc.args) for tc in resp.tool_calls]
         return ExecutionPlan(
             skill_name=None,
             steps=steps,

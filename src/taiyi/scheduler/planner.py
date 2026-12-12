@@ -15,6 +15,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from taiyi.core.types import canonical_git_call
+
 
 _GIT_PUSH_TERMS = (
     "git push",
@@ -75,6 +77,10 @@ class PlanStep:
 
     tool: str
     args: list[str] = field(default_factory=list)
+
+    @classmethod
+    def from_model(cls, tool: str, args: list[str]) -> PlanStep:
+        return cls(*canonical_git_call(tool, list(args)))
 
 
 @dataclass

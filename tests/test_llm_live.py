@@ -158,3 +158,30 @@ def test_malformed_success_is_not_a_successful_connection(body):
     prov = _provider_with_mock(lambda req: httpx.Response(200, text=body))
     with pytest.raises(RuntimeError, match="Invalid or empty"):
         prov.complete([LLMMessage("user", "hi")])
+
+
+@pytest.mark.parametrize("mode", ["agent", "workflow"])
+@pytest.mark.parametrize("native", [True, False])
+def test_openai_push_requires_review_before_execution(tmp_path, mode, native):
+    from taiyi.gateway import build_gateway
+    from taiyi.runtime import TaskState
+
+    def handler(req):
+        if native:
+            msg = {"tool_calls": [{"function": {
+                "name": "shell:git", "arguments": '["push","origin","main"]',
+            }}]}
+        else:
+            msg = {"content": "tool: shell:git push origin main"}
+        return httpx.Response(200, json={"choices": [{"message": msg}]})
+
+    provider = _provider_with_mock(handler)
+    gw = build_gateway(base_dir=tmp_path, provider=provider, mode=mode)
+    task = gw.submit("git push origin main")
+    assert task.state is TaskState.NEEDS_REVIEW
+    assert not task.executed_steps
+    second = build_gateway(base_dir=tmp_path, provider=provider, mode=mode)
+    card = second.approvals.get(task.approval_id).summary()
+    assert card["recovered"] and card["tool"] == "shell:git push"
+    assert card["args"] == ["origin", "main"]
+    assert second.resume(task.approval_id, approve=False).state is TaskState.REJECTED

@@ -20,6 +20,7 @@ from taiyi.core.types import (
     PermitResponse,
     Verdict,
     build_full_call,
+    canonical_git_call,
 )
 from taiyi.governance.loader import DEFAULT_RULES_DIR, load_rule_set, load_rules
 from taiyi.governance.rules import Rule
@@ -45,7 +46,8 @@ class GovernanceEngine:
         return self._rules
 
     def issue_permit(self, req: PermitRequest) -> PermitResponse:
-        full_call = build_full_call(req.tool, req.args)
+        tool, args = canonical_git_call(req.tool, req.args)
+        full_call = build_full_call(tool, args)
 
         blocks: list[tuple[Rule, str]] = []
         reviews: list[tuple[Rule, str]] = []
@@ -55,7 +57,7 @@ class GovernanceEngine:
             # Module 1 gates at request time; later triggers belong to Validation.
             if rule.trigger.value != "pre_execution":
                 continue
-            if not rule.applies(req.tool, req.scenario):
+            if not rule.applies(tool, req.scenario):
                 continue
             fired, evidence = rule.fires(full_call)
             if not fired:

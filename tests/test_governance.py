@@ -49,6 +49,11 @@ def test_git_push_needs_review_in_dev_scenario(engine):
     assert r.approval_id is not None
 
 
+def test_segmented_git_push_needs_review(engine):
+    r = permit(engine, "shell:git", ["push", "origin", "main"])
+    assert r.verdict is Verdict.NEEDS_REVIEW
+
+
 def test_outbound_notify_needs_review_in_report_scenario(engine):
     allow = permit(engine, "sql:query", ["SELECT 1"], scenario="ops.report")
     assert allow.verdict is Verdict.ALLOW

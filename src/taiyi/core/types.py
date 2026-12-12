@@ -7,6 +7,7 @@ lets the two run as separate processes later without changing callers.
 """
 from __future__ import annotations
 
+import shlex
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -95,6 +96,20 @@ class PermitResponse:
             "advisories": list(self.advisories),
             "approval_id": self.approval_id,
         }
+
+
+def canonical_git_call(tool: str, args: list[str]) -> tuple[str, list[str]]:
+    """Use one Git operation name for model calls, governance and validation.
+
+    The text adapter passes the verb in args, while a native tool may put it
+    in the tool name. Match the executor's argv without splitting literal args.
+    """
+    command = tool.removeprefix("shell:").lstrip()
+    if tool.startswith("shell:") and command.startswith("git"):
+        argv = shlex.split(command) + list(args)
+        if len(argv) >= 2 and argv[0] == "git" and argv[1] in {"push", "commit", "add"}:
+            return f"shell:git {argv[1]}", argv[2:]
+    return tool, args
 
 
 def build_full_call(tool: str, args: list[str]) -> str:
