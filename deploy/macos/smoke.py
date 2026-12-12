@@ -1,4 +1,4 @@
-"""Check a fresh Mac app install and a relaunch without opening a browser.
+"""Check a fresh Mac app install and relaunches without opening a browser.
 
 Run with the system's Python 3. No repository imports or dependencies are needed
 for the default (packaged app) test. --source exercises the same flow on Linux.
@@ -90,6 +90,10 @@ def smoke(command, home: Path) -> None:
         assert any(s["name"] == "git_safe_commit" and s["runtime_eligible"] for s in skills)
         task = request("/v1/tasks", "POST", {"prompt": "commit my changes"})
         assert task["state"] == "SIMULATED" and task["execution_environment"] == "mock"
+        held = request("/v1/tasks", "POST", {"prompt": "帮我生成上周周报", "scenario": "ops.report"})
+        assert held["state"] == "NEEDS_REVIEW" and held["approval_id"]
+        pending = request("/v1/approvals")["pending"]
+        assert [p["approval_id"] for p in pending] == [held["approval_id"]]
         saved = request("/v1/config", "PUT", {"operating_mode": "efficiency"})
         assert saved["restart_required"]
 
@@ -97,7 +101,15 @@ def smoke(command, home: Path) -> None:
     with running(command, home) as request:
         assert request("/v1/config")["operating_mode"] == "efficiency"
         assert request("/v1/report")["tasks"] >= 1
-    print("PASS: fresh launch, UI, Skill, simulated task, saved settings, restart and exit")
+        assert request("/v1/approvals")["pending"] == [dict(pending[0], recovered=True)]
+        resumed = request("/v1/approvals/resolve", "POST", {
+            "approval_id": held["approval_id"], "decision": "approve",
+        })
+        assert resumed["task_id"] == held["task_id"] and resumed["state"] == "SIMULATED"
+        assert request("/v1/approvals")["pending"] == []
+    with running(command, home) as request:
+        assert request("/v1/approvals")["pending"] == []
+    print("PASS: fresh launch, UI, Skill, simulated task, saved settings, approval recovery and exit")
 
 
 if __name__ == "__main__":

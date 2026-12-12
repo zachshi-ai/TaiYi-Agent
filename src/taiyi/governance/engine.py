@@ -10,8 +10,8 @@ is written to the audit log with the evidence that produced it.
 """
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
+from uuid import uuid4
 
 from taiyi.core.audit import AuditLog
 from taiyi.core.types import (
@@ -91,7 +91,8 @@ class GovernanceEngine:
                 matched_rule_id=rule.id,
                 precedence=rule.precedence,
                 advisories=advisories,
-                approval_id=self._approval_id(req, rule.id),
+                # A task may request the same tool twice. Each decision is single-use.
+                approval_id="approval_" + uuid4().hex,
             )
         return PermitResponse(
             verdict=Verdict.ALLOW,
@@ -113,8 +114,3 @@ class GovernanceEngine:
             reason=resp.reason,
             evidence=resp.evidence,
         )
-
-    @staticmethod
-    def _approval_id(req: PermitRequest, rule_id: str) -> str:
-        seed = f"{req.task_id}|{req.actor}|{req.tool}|{req.scenario}|{rule_id}"
-        return "approval_" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:12]

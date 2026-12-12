@@ -24,7 +24,7 @@ The first launch creates `~/Library/Application Support/Taiyi/taiyi.yaml`.
 In Finder use **Go → Go to Folder** to open the directory. Relative paths
 in desktop settings resolve from this folder. The folder also contains
 `taiyi.db` (memory), `iteration.db` (task history) and the governance log
-`audit.jsonl`.
+`audit.jsonl`. Task checkpoints under `runs/` can contain private conversation data.
 
 To connect a model, use **Config** in the web UI or edit the YAML. The live
 provider is bundled. Restart Taiyi to load saved changes. Closing the browser
@@ -52,10 +52,10 @@ The script installs `.[live]` and PyInstaller in `.build-venv`, builds
 app. Use `python3 deploy/macos/smoke.py --app /path/to/Taiyi.app` to test a
 copy installed elsewhere.
 
-The smoke test launches the actual app executable twice with an isolated
+The smoke test launches the actual app executable three times with an isolated
 temporary home and `TAIYI_NO_BROWSER=1`. It checks the health endpoint, UI
 assets, first-run config, a built-in Skill, an offline task, persistence of
-settings and history, and exit on SIGTERM. To exercise just the launcher from
+settings and history, approval recovery and consumption, and exit on SIGTERM. To exercise just the launcher from
 a development environment on Linux or macOS, run
 `python3 deploy/macos/smoke.py --source`. That check excludes the frozen
 binary and DMG.

@@ -16,13 +16,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - process-local locking on Windows
-    fcntl = None
+from taiyi.core.locking import locked_path
 
 GENESIS = "0" * 64
-_PROCESS_LOCK = threading.RLock()
 
 
 class AuditIntegrityError(ValueError):
@@ -34,15 +30,6 @@ class AuditIntegrityError(ValueError):
             f"Audit log integrity check failed at sequence {seq}. "
             "Preserve the log and restore a verified backup before continuing."
         )
-
-
-@contextmanager
-def _locked_path(path: Path):
-    # Use the same sidecar lock for every process sharing this log.
-    with _PROCESS_LOCK, path.with_name(f".{path.name}.lock").open("a+b") as lock:
-        if fcntl is not None:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        yield  # closing the handle releases the OS lock, even on an exception
 
 
 @dataclass
@@ -89,7 +76,7 @@ class AuditLog:
         self._lock = threading.RLock()
         self._tail = 0
         if self.path and self.path.exists():
-            with _locked_path(self.path), self.path.open("rb") as handle:
+            with locked_path(self.path), self.path.open("rb") as handle:
                 self._sync(handle)
 
     def _sync(self, handle: BinaryIO, *, full: bool = False) -> bool:
@@ -142,7 +129,7 @@ class AuditLog:
             yield None
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with _locked_path(self.path):
+        with locked_path(self.path):
             if self.records and not self.path.exists():
                 raise AuditIntegrityError(0)
             fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_RDWR, 0o600)
@@ -182,7 +169,7 @@ class AuditLog:
             if self.path is not None:
                 if not self.path.exists():
                     return (False, 0) if self.records else (True, None)
-                with _locked_path(self.path), self.path.open("rb") as handle:
+                with locked_path(self.path), self.path.open("rb") as handle:
                     try:
                         self._sync(handle, full=True)
                     except AuditIntegrityError as exc:

@@ -21,6 +21,10 @@ def task_summary(ctx: TaskContext) -> dict:
     return {
         "task_id": ctx.task_id,
         "state": ctx.state.value,
+        "phase": ctx.phase.value,
+        "settled": ctx.settled,
+        "attempt_id": ctx.attempt_id,
+        "failure_kind": ctx.failure_kind,
         "scenario": ctx.scenario,
         "skill": ctx.selected_skill or (ctx.plan.skill_name if ctx.plan else None),
         "approval_id": ctx.approval_id,

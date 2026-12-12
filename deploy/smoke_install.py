@@ -66,15 +66,27 @@ def smoke(root: Path):
         task = json.loads(fetch(url + "/v1/tasks", {"prompt": "commit my changes"})[0])
         assert (task["state"], task["execution_environment"]) == ("SIMULATED", "mock")
         fetch(url + "/v1/tasks", {"prompt": "hello", "session_id": "wheel-smoke"})
+        held = json.loads(fetch(url + "/v1/tasks", {"prompt": "帮我生成上周周报", "scenario": "ops.report"})[0])
+        assert held["state"] == "NEEDS_REVIEW" and held["approval_id"]
+        pending = json.loads(fetch(url + "/v1/approvals")[0])["pending"]
+        assert [p["approval_id"] for p in pending] == [held["approval_id"]]
     with gateway(root) as url:
         messages = json.loads(fetch(url + "/v1/sessions/wheel-smoke/messages")[0])["messages"]
         assert any(m["role"] == "user" for m in messages)
+        assert json.loads(fetch(url + "/v1/approvals")[0])["pending"] == [dict(pending[0], recovered=True)]
+        resumed = json.loads(fetch(url + "/v1/approvals/resolve", {
+            "approval_id": held["approval_id"], "decision": "approve",
+        })[0])
+        assert resumed["task_id"] == held["task_id"] and resumed["state"] == "SIMULATED"
+        assert json.loads(fetch(url + "/v1/approvals")[0])["pending"] == []
+    with gateway(root) as url:
+        assert json.loads(fetch(url + "/v1/approvals")[0])["pending"] == []
     with gateway(root, desktop=True) as url:
         profile = json.loads(fetch(url + "/v1/config")[0])
         assert Path(profile["config_path"]).resolve().is_relative_to(root.resolve())
         assert profile["saved"]["provider"] == "offline"
     subprocess.run([CLI, "doctor"], cwd=root, env={**ENV, "HOME": str(root)}, check=True, timeout=30)
-    print("PASS: installed CLI, UI assets, Skill gates, simulation and restart persistence")
+    print("PASS: installed CLI, UI assets, Skill gates, simulation, approval recovery and persistence")
 
 
 if __name__ == "__main__":

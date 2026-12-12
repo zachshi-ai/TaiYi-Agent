@@ -1,8 +1,8 @@
 # 太一 / The One (Taiyi)
 
-**0.2.0rc1 · 单机试用版**　[安装、升级与回退](./安装使用指南.md) · [下载构建产物](https://github.com/zachshi-ai/TaiYi-Agent/actions/workflows/install.yml) · [使用许可](./LICENSE)
+**0.2.0rc2 · 单机试用版**　[安装、升级与回退](./安装使用指南.md) · [下载构建产物](https://github.com/zachshi-ai/TaiYi-Agent/actions/workflows/install.yml) · [使用许可](./LICENSE)
 
-在成功的构建记录中下载 Apple Silicon Mac 安装包或 Python wheel。Mac 应用尚无 Apple Developer ID 签名和公证。Python 安装后运行 `taiyi start`，首次启动会创建个人配置并打开工作台。默认离线模拟，发送“模拟提交代码”示例会看到 `SIMULATED`。退出前请先处理待审批任务，当前版本只在进程内保留它们。
+在成功的构建记录中下载 Apple Silicon Mac 安装包或 Python wheel。Mac 应用尚无 Apple Developer ID 签名和公证。Python 安装后运行 `taiyi start`，首次启动会创建个人配置并打开工作台。默认离线模拟，发送“模拟提交代码”示例会看到 `SIMULATED`。使用相同配置和数据目录重启后可继续人工审批。中断时已在进行的外部操作不会自动重试。
 
 > 一个面向*确定性*生产任务（代码、交易、合规、流程执行）的 Agent Harness / Agent OS 原型。它存在的理由是一个设计决策：**治理权与调度权物理分离。** 一个既干活又给自己验收的模块，有动机跳过验收以加快完成——太一用设计消除了这个动机。
 >
@@ -56,6 +56,20 @@ Agent Runtime 和模型驱动的 Workflow Runtime 会把三种模式分别路由
 [`learning/docs/04_Provider_Routing.md`](./learning/docs/04_Provider_Routing.md)。
 
 质量模式还要求至少一个与任务目标绑定的客观检查器；只有“输出非空”等基础检查时会在执行前拒绝认证。效率模式可以交付低风险未知任务，但会明确标记 `baseline_only`，不冒充目标正确性已得到证明。
+
+### 可恢复运行协议
+
+三种模式共用同一个持久化运行协议。`TaskState` 表示用户看到的结果，独立的
+`RunPhase` 表示 Harness 此刻正在等待模型、等待 permit、运行工具、验证、等待审批、
+恢复还是已经 `SETTLED`。因此工具阶段发生的超时不会被误报成 LLM 超时，
+`NEEDS_REVIEW` 也不会被误当作任务已经完全结束。
+
+配置 `base_dir` 后，每个任务都会写入 fsync 的类型化事件流和原子 checkpoint。
+Workflow 与 ReAct Agent 在等待人工审批时都会保存计划/对话、已执行步骤、冻结合同和
+继续点；进程重启后会恢复审批队列，批准后仍须重新经过 governance permit。
+当前切片不会自动重跑崩溃时处于 `TOOL_RUNNING` 的动作，因为外部副作用可能已经发生；
+这要等 durable job id、幂等策略和执行后 authority 验证完成后才能安全开放。详细设计见
+[`learning/docs/07_Durable_Runtime_Protocol.md`](./learning/docs/07_Durable_Runtime_Protocol.md)。
 
 使用 `executor: sandbox` 时还可启用只读 Git Authority：执行前冻结 HEAD 和仓库本地身份，执行后独立证明出现了新提交，并核对 author/committer。详见 [`learning/docs/06_External_Authority_Checks.md`](./learning/docs/06_External_Authority_Checks.md)。
 

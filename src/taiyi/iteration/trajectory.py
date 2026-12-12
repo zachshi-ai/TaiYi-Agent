@@ -171,6 +171,22 @@ class TrajectoryStore:
 
     def record(self, ctx) -> TaskRecord:
         rec = record_from_ctx(ctx)
+        # Approval is a transition of an existing task. Counting it as a new
+        # task leaves the first copy permanently waiting in reports.
+        if getattr(ctx, "approval_id", None):
+            for index in range(len(self.records) - 1, -1, -1):
+                old = self.records[index]
+                if old.task_id == rec.task_id and old.state == "NEEDS_REVIEW":
+                    with self.conn:
+                        self.conn.execute(
+                            "UPDATE trajectories SET state=?, tools=?, fail_reason=?, steps=?, "
+                            "value_contribution=?, ts=? WHERE task_id=? AND state='NEEDS_REVIEW'",
+                            (rec.state, json.dumps(list(rec.tools)), rec.fail_reason,
+                             json.dumps([s.to_dict() for s in rec.steps]),
+                             rec.value_contribution, rec.ts, rec.task_id),
+                        )
+                    self.records[index] = rec
+                    return rec
         self._persist(rec)
         self.records.append(rec)
         return rec

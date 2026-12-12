@@ -6,8 +6,8 @@ human (via the gateway) then approves or rejects, and the runtime resumes the ta
 from exactly where it stopped — the steps already done are kept.
 
 Deliberately free of runtime imports (it holds the live context by duck type), so
-there is no import cycle. This is an in-process store; persisting it to disk for
-resume-across-restart is a later refinement.
+there is no import cycle. This live index is repopulated from validated checkpoints
+when a gateway with persistent storage starts.
 """
 from __future__ import annotations
 
@@ -32,14 +32,19 @@ class PendingApproval:
     messages: Any = None
 
     def summary(self) -> dict:
+        held = self.ctx.step_results[self.held_index].step
         return {
             "approval_id": self.approval_id,
             "task_id": self.task_id,
-            "tool": self.tool,
+            "tool": held.tool,
+            "args": list(held.args),
+            "prompt": self.ctx.prompt,
+            "execution_environment": self.ctx.execution_environment,
+            "recovered": self.ctx.attempt_id > 1,
             "reason": self.reason,
             "scenario": self.scenario,
             "held_step": self.held_index,
-            "total_steps": len(self.steps),
+            "total_steps": len(self.steps) if self.steps else None,
         }
 
 
