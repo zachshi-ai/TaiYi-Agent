@@ -38,6 +38,12 @@ def test_push_preserves_the_requested_remote_and_ref(scheduler):
     assert plan.steps == [PlanStep("shell:git push", ["upstream", "feature/quality"])]
 
 
+def test_push_needs_review_even_outside_dev_git(scheduler):
+    plan, clearance = clear(scheduler, "推送代码到 Upstream feature/MyWork", "default")
+    assert plan.steps == [PlanStep("shell:git push", ["Upstream", "feature/MyWork"])]
+    assert clearance.terminal_verdict is Verdict.NEEDS_REVIEW
+
+
 def test_negated_push_request_never_routes_to_push(scheduler):
     plan = scheduler.plan("commit my changes, but do not push", "dev.git")
 
@@ -45,8 +51,20 @@ def test_negated_push_request_never_routes_to_push(scheduler):
     assert all(step.tool != "shell:git push" for step in plan.steps)
 
 
+@pytest.mark.parametrize("prompt", [
+    "git status", "查看 Git 状态", "git log", "what is a git commit?",
+    "do not commit", "不要提交代码", "git commit --dry-run", "commit only foo.py",
+    "帮我把测试脚本 commit 一下", "git push to origin",
+    "do not git push origin main", "git push upstream", "如何 git push？",
+])
+def test_ambiguous_git_requests_schedule_no_writes(scheduler, prompt):
+    plan = scheduler.plan(prompt, "dev.git")
+    assert not plan.steps
+    assert plan.planner_output.startswith("QUESTION:")
+
+
 def test_commit_decomposes_into_atomic_steps(scheduler):
-    plan = scheduler.plan("帮我把测试脚本 commit 一下", "dev.git")
+    plan = scheduler.plan("帮我把所有改动 commit 一下", "dev.git")
     assert len(plan.steps) == 4
     assert plan.steps[-1].tool == "shell:git commit"
 

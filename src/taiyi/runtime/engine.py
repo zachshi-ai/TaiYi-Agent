@@ -19,7 +19,7 @@ from contextlib import nullcontext
 
 from taiyi.approvals import ApprovalStore, PendingApproval
 from taiyi.core.audit import AuditLog
-from taiyi.core.types import Verdict
+from taiyi.core.types import PermitResponse, Verdict
 from taiyi.iteration import IterationEngine
 from taiyi.llm.router import ProviderRouter
 from taiyi.memory import MemoryEngine
@@ -34,7 +34,7 @@ from taiyi.runtime.context import StepResult, TaskContext
 from taiyi.runtime.executor import Executor, MockExecutor
 from taiyi.runtime.quality import prepare_quality_contract
 from taiyi.runtime.state import TaskState
-from taiyi.scheduler import SchedulerEngine
+from taiyi.scheduler import PlanStep, SchedulerEngine
 from taiyi.validation import ValidationContext, ValidationEngine
 from taiyi.value_stream import ValueStreamEngine
 
@@ -307,7 +307,44 @@ class TaskRuntime:
     # --- D --------------------------------------------------------------------
     def _do(self, ctx: TaskContext) -> bool:
         assert ctx.plan is not None
+        # A denied commit must not leave unstaged changes in the user's
+        # index. Check ahead only for a real batch containing add + commit.
+        # This check can veto a plan, never authorize it: _execute_steps
+        # still obtains a fresh permit for each actual call.
+        if ctx.execution_environment == "workspace":
+            stages_changes = False
+            for step in ctx.plan.steps:
+                command = step.tool.split()[:2]
+                if command == ["shell:git", "add"]:
+                    stages_changes = True
+                if stages_changes and command == ["shell:git", "commit"]:
+                    permit = self.scheduler.request_permit(
+                        step, ctx.scenario, actor="preflight",
+                        user_id=ctx.user_id, task_id=ctx.task_id,
+                    )
+                    if permit.verdict is Verdict.DENY:
+                        ctx.touch(TaskState.AWAITING_PERMIT)
+                        self._record_permit(ctx, step, permit)
+                        return False
         return self._execute_steps(ctx, ctx.plan.steps, 0)
+
+    def _record_permit(self, ctx: TaskContext, step: PlanStep, permit: PermitResponse) -> StepResult:
+        sr = StepResult(
+            step=step,
+            verdict=permit.verdict.value,
+            reason=permit.reason,
+            matched_rule_id=permit.matched_rule_id,
+        )
+        ctx.step_results.append(sr)
+        if self.obs is not None:
+            self.obs.governance_verdict.inc(verdict=permit.verdict.value)
+        if permit.verdict is Verdict.DENY:
+            ctx.touch(TaskState.REJECTED)
+            ctx.final_output = f"rejected by governance: {permit.reason}"
+            self.audit.append(
+                "task_rejected", task_id=ctx.task_id, tool=step.tool, reason=permit.reason
+            )
+        return sr
 
     def _execute_steps(self, ctx: TaskContext, steps: list, start: int) -> bool:
         """Gate + execute steps[start:]. Returns True iff every step executed.
@@ -321,22 +358,8 @@ class TaskRuntime:
             permit = self.scheduler.request_permit(
                 step, ctx.scenario, user_id=ctx.user_id, task_id=ctx.task_id
             )
-            sr = StepResult(
-                step=step,
-                verdict=permit.verdict.value,
-                reason=permit.reason,
-                matched_rule_id=permit.matched_rule_id,
-            )
-            ctx.step_results.append(sr)
-            if self.obs is not None:
-                self.obs.governance_verdict.inc(verdict=permit.verdict.value)
-
+            sr = self._record_permit(ctx, step, permit)
             if permit.verdict is Verdict.DENY:
-                ctx.touch(TaskState.REJECTED)
-                ctx.final_output = f"rejected by governance: {permit.reason}"
-                self.audit.append(
-                    "task_rejected", task_id=ctx.task_id, tool=step.tool, reason=permit.reason
-                )
                 return False
 
             if permit.verdict is Verdict.NEEDS_REVIEW:

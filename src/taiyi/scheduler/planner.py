@@ -96,15 +96,32 @@ class Planner(Protocol):
     def plan(self, prompt: str, scenario: str) -> ExecutionPlan: ...
 
 
+# Only recognize complete requests before scheduling writes. Mere mentions,
+# questions, negations and unsupported options must not imply a Git action.
+_COMMIT_REQUEST = re.compile(
+    r"(?:(?:please )?(?:git )?commit(?: (?:my |all |the )?(?:changes|work|code))?"
+    r"(?: with git)?(?:,? (?:but )?(?:do not|don't) push)?"
+    r"|(?:请)?(?:帮我)?(?:用 ?git ?)?(?:提交(?:一下)?(?:代码|所有改动|全部修改)|commit(?: 一下)?)"
+    r"|(?:请)?帮我把(?:代码|所有改动|全部修改) commit 一下"
+    r"|用 (?:-c user\.(?:name|email)=\S+ )+commit)"
+    r"[!！。.]?"
+)
+_PUSH_REQUEST = re.compile(
+    r"(?:(?:please )?git push(?: (?:to|到))? |(?:请)?(?:帮我)?推送(?:代码)?到 ?)"
+    r"(?!(?:to|到) )(\w[\w./-]*) (\w[\w./-]*)", re.IGNORECASE,
+)
+
+
 class KeywordPlanner:
     """Keyword routing ported from the Phase 0 demo scheduler."""
 
     def plan(self, prompt: str, scenario: str) -> ExecutionPlan:
         p = prompt.lower()
 
-        # git push — check before the broader git/commit route.
-        if is_git_push_prompt(prompt):
-            remote, ref = git_push_target(prompt)
+        request = " ".join(prompt.split())
+        push = _PUSH_REQUEST.fullmatch(request)
+        if push:
+            remote, ref = push.groups()
             return ExecutionPlan(
                 skill_name="git_safe_commit",
                 steps=[PlanStep("shell:git push", [remote, ref])],
@@ -114,7 +131,7 @@ class KeywordPlanner:
                 ),
             )
 
-        if any(k in p for k in ["commit", "git"]):
+        if _COMMIT_REQUEST.fullmatch(request.lower()):
             return ExecutionPlan(
                 skill_name="git_safe_commit",
                 steps=[
@@ -124,6 +141,18 @@ class KeywordPlanner:
                     PlanStep("shell:git commit", ["-m", self._commit_message(prompt)]),
                 ],
                 rationale="route: git_safe_commit, decomposed into 4 atomic steps",
+            )
+
+        if is_git_push_prompt(prompt) or any(k in p for k in ("git", "commit", "提交代码")):
+            return ExecutionPlan(
+                skill_name=None,
+                steps=[],
+                rationale="ambiguous or unsupported offline git request",
+                planner_output=(
+                    "QUESTION: 离线模式无法确定这条 Git 指令，未执行任何操作。"
+                    "若要暂存并提交全部改动，请输入“用 Git 提交代码”。"
+                    "若要推送，请写明远程和分支，例如 git push origin feature/example。"
+                ),
             )
 
         if any(k in p for k in ["周报", "weekly", "report"]):
@@ -160,4 +189,8 @@ class KeywordPlanner:
 
     @staticmethod
     def _commit_message(prompt: str) -> str:
-        return prompt[:80]
+        # Normalize whitespace so the governance rule also sees a split "-c user.name".
+        message = " ".join(prompt.split())
+        if message.lower().startswith("用 -c "):
+            message = message.lower()
+        return message[:80]

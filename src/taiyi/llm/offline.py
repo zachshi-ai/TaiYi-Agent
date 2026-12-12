@@ -44,4 +44,4 @@ class KeywordOfflineProvider:
         prompt = next((m.content for m in reversed(messages) if m.role == "user"), "")
         plan = self._planner.plan(prompt, scenario="default")
         calls = [ToolCall(tool=s.tool, args=list(s.args)) for s in plan.steps]
-        return LLMResponse(text=plan.rationale, tool_calls=calls, model=self.name)
+        return LLMResponse(text=plan.planner_output or plan.rationale, tool_calls=calls, model=self.name)

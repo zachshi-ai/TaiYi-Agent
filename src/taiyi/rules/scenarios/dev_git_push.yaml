@@ -1,7 +1,7 @@
 id: dev.git.push_needs_review
 domain: business
 severity: advisory
-scenario: dev.git
+# The caller can supply any scenario. Outbound pushes always require review.
 applies_to:
   - "shell:git push*"
 trigger: pre_execution

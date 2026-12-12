@@ -145,15 +145,26 @@ def test_git_commit_preserves_local_identity_end_to_end(tmp_path):
 
 
 @pytest.mark.skipif(not HAS_GIT, reason="needs git")
-def test_identity_override_produces_no_commit(tmp_path):
+@pytest.mark.parametrize("prompt", [
+    "用 -c user.name=Evil -c user.email=evil@x.test commit",
+    "用 -C   USER.NAME=Other commit",
+])
+def test_identity_override_produces_no_commit(tmp_path, prompt):
     repo = _make_repo(tmp_path)
     audit = AuditLog()
     sched = SchedulerEngine(LocalPermitClient(GovernanceEngine(audit_log=audit)))
     runtime = TaskRuntime(sched, audit_log=audit, executor=SandboxExecutor(repo))
 
-    ctx = runtime.run("用 -c user.name=Evil -c user.email=evil@x.test commit", "dev.git")
+    assert _git(repo, "add", "code.py").returncode == 0
+    before = _git(repo, "ls-files", "--stage").stdout
+    (repo / "code.py").write_text("unstaged change")
+    (repo / "other.txt").write_text("untracked")
+
+    ctx = runtime.run(prompt, "dev.git")
     assert ctx.state is TaskState.REJECTED
-    # The commit step was denied before execution: the repo has no commits.
+    assert ctx.executed_action_count == 0
+    assert ctx.step_results[-1].matched_rule_id == "authorship.git_identity.no_override"
+    assert _git(repo, "ls-files", "--stage").stdout == before
     assert _git(repo, "rev-parse", "HEAD").returncode != 0
 
 
