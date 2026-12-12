@@ -1,59 +1,61 @@
-# Taiyi macOS app (.app)
+# Taiyi for macOS
 
-A double-clickable macOS app that runs Taiyi and opens the web UI — no terminal,
-no Python required on the target machine. Built with PyInstaller.
+Taiyi.app runs a local gateway and opens its web UI in your default browser.
+The Mac running the app does not need Python, Node or a terminal.
 
-## Build
+## Install and start
 
-```bash
-bash deploy/macos/build.sh          # → dist/Taiyi.app
-bash deploy/macos/build.sh --dmg    # → dist/Taiyi.app + dist/Taiyi.dmg (drag-to-Applications)
-```
+1. Open the DMG for your Mac's architecture and drag **Taiyi** to **Applications**.
+2. Open **Taiyi**. The default address is [http://127.0.0.1:8080/](http://127.0.0.1:8080/).
+3. Try `commit my changes`. The offline defaults use a mock executor. A
+   `SIMULATED` result means no real commit was made.
 
-The script creates a throwaway build venv (`.build-venv/`, gitignored), installs
-`taiyi[live]` + PyInstaller, and runs `deploy/macos/Taiyi.spec`.
+This build has no Developer ID signature or Apple notarization. Gatekeeper may
+block downloaded builds. Use a trusted local build for testing. Public
+distribution still needs signing, notarization, and testing on a clean Mac.
 
-## Run
+The desktop app accepts only `127.0.0.1` or `localhost` and binds IPv4 loopback.
+If port 8080 is busy, quit the program using it or change `port` in the config
+file and reopen Taiyi. The app will never open an unverified listener there.
 
-```bash
-open dist/Taiyi.app
-```
+## Configure and upgrade
 
-On launch it starts the gateway on `http://127.0.0.1:8080/` and opens your browser
-at the web UI (chat/tasks, approvals, OODA review, memory/metrics, config).
+The first launch creates `~/Library/Application Support/Taiyi/taiyi.yaml`.
+In Finder use **Go → Go to Folder** to open the directory. Relative paths
+in desktop settings resolve from this folder. The folder also contains
+`taiyi.db` (memory), `iteration.db` (task history) and the governance log
+`audit.jsonl`.
 
-## Where data lives
+To connect a model, use **Config** in the web UI or edit the YAML. The live
+provider is bundled. Restart Taiyi to load saved changes. Closing the browser
+tab leaves the gateway running. Quit Taiyi from the Dock or Activity Monitor
+before restarting, replacing or removing the app.
 
-The `.app` bundle is read-only, so all state is written to a writable location:
+To upgrade, quit Taiyi, back up the support directory, then replace
+`/Applications/Taiyi.app`. Restoring a previous build may also require restoring
+its matching backup. Removing the app preserves the support directory, which
+can include private credentials. Delete that directory only if you also want
+to erase your settings and history.
 
-```
-~/Library/Application Support/Taiyi/
-  taiyi.yaml        # config — written on first launch (offline defaults); edit + relaunch
-  audit.jsonl       # governance audit log
-  taiyi.db          # memory (SQLite/FTS5/vector)
-  iteration.db      # OODA trajectories
-```
+## Build and verify
 
-To point at a real model: launch once (creates `taiyi.yaml`), edit `provider` /
-`base_url` / `model` / `api_key` there — or use the in-app **Config** panel — then
-relaunch. `httpx` is already bundled (built from `taiyi[live]`).
-
-## Unsigned — Gatekeeper note
-
-This build is **not code-signed or notarized**. On the machine that built it, it
-runs directly. On another Mac, the first open is blocked by Gatekeeper; the user
-must **right-click → Open** once (or `xattr -dr com.apple.quarantine Taiyi.app`).
-For public distribution, sign + notarize with an Apple Developer ID:
+On a Mac with Python 3.11+ from the repository root, run
 
 ```bash
-codesign --deep --force --options runtime \
-  --sign "Developer ID Application: YOUR NAME (TEAMID)" dist/Taiyi.app
-xcrun notarytool submit dist/Taiyi.dmg --apple-id ... --team-id ... --wait
-xcrun stapler staple dist/Taiyi.app
+bash deploy/macos/build.sh --dmg
+python3 deploy/macos/smoke.py
 ```
 
-## Files
+The script installs `.[live]` and PyInstaller in `.build-venv`, builds
+`dist/Taiyi.app` for the build interpreter's architecture, packages
+`dist/Taiyi.dmg`, and verifies the disk image. Omit `--dmg` to build just the
+app. Use `python3 deploy/macos/smoke.py --app /path/to/Taiyi.app` to test a
+copy installed elsewhere.
 
-- `taiyi_launcher.py` — the app entry point (starts server, opens browser, writes to Application Support)
-- `Taiyi.spec` — PyInstaller bundle definition (ships rules/scenarios/skills/value_stream + web/dist)
-- `build.sh` — build the `.app` (and optional `.dmg`)
+The smoke test launches the actual app executable twice with an isolated
+temporary home and `TAIYI_NO_BROWSER=1`. It checks the health endpoint, UI
+assets, first-run config, a built-in Skill, an offline task, persistence of
+settings and history, and exit on SIGTERM. To exercise just the launcher from
+a development environment on Linux or macOS, run
+`python3 deploy/macos/smoke.py --source`. That check excludes the frozen
+binary and DMG.

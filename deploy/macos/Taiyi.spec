@@ -4,29 +4,27 @@
 # gateway and opens the bundled web UI. (See deploy/macos/build.sh.)
 import os
 from PyInstaller.utils.hooks import collect_submodules
+from packaging.version import Version
+from taiyi import __version__
 
+# macOS bundle versions use numeric components, including for release candidates.
+VERSION = Version(__version__).base_version
 ROOT = os.path.abspath(os.path.join(SPECPATH, "..", ".."))
 SRC = os.path.join(ROOT, "src", "taiyi")
 
-# All bundled data uses __file__-relative paths inside the `taiyi` package, so we
-# ship each directory at its in-package relative location. web/dist lives OUTSIDE
-# the package; the launcher points at it via sys._MEIPASS/web/dist.
+# Mirror the wheel layout so the launcher can use the same resource lookup.
 datas = [
+    (os.path.join(ROOT, "LICENSE"), "."),
     (os.path.join(SRC, "rules"), "taiyi/rules"),
     (os.path.join(SRC, "scenarios", "catalog"), "taiyi/scenarios/catalog"),
     (os.path.join(SRC, "skills", "catalog"), "taiyi/skills/catalog"),
     (os.path.join(SRC, "value_stream", "value_streams.yaml"), "taiyi/value_stream"),
-    (os.path.join(ROOT, "web", "dist"), "web/dist"),
+    (os.path.join(ROOT, "web", "dist"), "taiyi/_web"),
 ]
 
 # Grab every taiyi submodule (several are imported lazily: tools.SandboxExecutor,
 # llm.live, mcp, …) plus optional deps so a configured live model works.
-hiddenimports = collect_submodules("taiyi") + ["yaml"]
-try:
-    import httpx  # noqa: F401
-    hiddenimports += collect_submodules("httpx") + ["httpcore"]
-except Exception:
-    pass
+hiddenimports = collect_submodules("taiyi") + collect_submodules("httpx") + ["yaml", "httpcore"]
 
 a = Analysis(
     [os.path.join(SPECPATH, "taiyi_launcher.py")],
@@ -58,7 +56,9 @@ app = BUNDLE(
     info_plist={
         "CFBundleName": "Taiyi",
         "CFBundleDisplayName": "Taiyi / The One",
-        "CFBundleShortVersionString": "0.1.0",
+        "CFBundleShortVersionString": VERSION,
+        "CFBundleVersion": VERSION,
+        "CFBundleGetInfoString": f"Taiyi {__version__}",
         "NSHighResolutionCapable": True,
         # Keep a normal Dock app; the server runs while the app is open.
         "LSBackgroundOnly": False,

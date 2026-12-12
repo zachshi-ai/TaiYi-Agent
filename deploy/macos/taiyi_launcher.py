@@ -1,110 +1,114 @@
-"""macOS .app entry point for Taiyi.
-
-Double-clicking the app runs this: it starts the Taiyi gateway on localhost and
-opens the bundled web UI in the default browser. The app bundle is read-only, so
-all persistence goes to a writable location under
-``~/Library/Application Support/Taiyi``. On first launch a ``taiyi.yaml`` is
-written there (offline defaults); edit it (or use the in-UI Config panel) and
-relaunch to point at a real model.
-
-This launcher is also runnable un-frozen for testing:
-    PYTHONPATH=src python3 deploy/macos/taiyi_launcher.py
-"""
+"""Finder entry point for Taiyi. Keep all user data outside the app bundle."""
 from __future__ import annotations
 
+import errno
 import os
+import signal
+import subprocess
 import sys
 import threading
-import time
 import webbrowser
 from pathlib import Path
 
 
-def _resource_base() -> Path:
-    """Where bundled data lives: sys._MEIPASS when frozen, else the repo root."""
-    if getattr(sys, "frozen", False):
-        return Path(sys._MEIPASS)  # type: ignore[attr-defined]
-    # deploy/macos/taiyi_launcher.py → repo root is two levels up.
-    return Path(__file__).resolve().parents[2]
-
-
 def _support_dir() -> Path:
-    d = Path.home() / "Library" / "Application Support" / "Taiyi"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
+    support = Path.home() / "Library" / "Application Support" / "Taiyi"
+    support.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return support
 
 
-def main() -> int:
-    base = _resource_base()
-    # When frozen, the package modules are unpacked under sys._MEIPASS; make sure
-    # `src` is importable when running un-frozen for testing.
-    if not getattr(sys, "frozen", False):
-        sys.path.insert(0, str(base / "src"))
+class LaunchError(Exception):
+    """An actionable message that is safe to show even with secrets in the YAML."""
 
-    from taiyi.config import TaiyiConfig, load_config
+
+def _load_settings(support: Path):
+    from taiyi.cli import default_config_text
+    from taiyi.config import load_config, write_config_text
+
+    path = support / "taiyi.yaml"
+    if not path.exists():
+        write_config_text(path, default_config_text(base_dir=str(support)))
+    # Apply env overrides on the first launch too. Never replace a broken config.
+    cfg = load_config(path)
+    if cfg.host not in ("127.0.0.1", "localhost"):
+        raise LaunchError("桌面版仅支持本机访问，请将 host 设为 127.0.0.1。")
+
+    # A Finder launch has no useful working directory. Resolve relative paths
+    # against Application Support, including paths from older config files.
+    def local(value: str) -> str:
+        return str(support / Path(value).expanduser())
+
+    cfg.base_dir = local(cfg.base_dir or ".")
+    if cfg.sandbox_dir:
+        cfg.sandbox_dir = local(cfg.sandbox_dir)
+    for field in ("rules_dirs", "scenarios_dirs", "skills_dirs"):
+        setattr(cfg, field, tuple(local(item) for item in getattr(cfg, field)))
+    return cfg
+
+
+def _create_server(support: Path):
+    from taiyi.cli import bundled_ui
     from taiyi.gateway import AuthPolicy, GatewayApp, build_gateway_from_config
     from taiyi.gateway.server import make_server
 
-    support = _support_dir()
-    cfg_path = support / "taiyi.yaml"
+    try:
+        static = bundled_ui()
+    except FileNotFoundError as exc:
+        raise LaunchError("找不到内置网页，请重新安装 Taiyi。") from exc
+    cfg = _load_settings(support)
+    app = GatewayApp(build_gateway_from_config(cfg), auth=AuthPolicy(tuple(cfg.auth_tokens)))
+    app.config_path = cfg.config_path
+    try:
+        return make_server(app, host="127.0.0.1", port=cfg.port, static_dir=static)
+    except OSError as exc:
+        if exc.errno == errno.EADDRINUSE:
+            raise LaunchError(
+                f"端口 {cfg.port} 已被占用。请退出占用端口的程序，或修改配置中的 port 后重试。"
+            ) from exc
+        raise
 
-    if cfg_path.exists():
-        cfg = load_config(cfg_path)
-    else:
-        # First launch: write an offline-default config the user can later edit.
-        cfg = TaiyiConfig(base_dir=str(support), config_path=str(cfg_path))
+
+def _report_failure(message: str) -> None:
+    message += "\n配置文件位于 ~/Library/Application Support/Taiyi/taiyi.yaml"
+    if sys.stderr is not None:
+        print(message, file=sys.stderr)
+    if sys.platform == "darwin" and os.environ.get("TAIYI_NO_BROWSER") != "1":
+        # A double-click launch has no terminal. Pass the text as data to a
+        # fixed AppleScript, without interpolating the message into source.
+        subprocess.run([
+            "/usr/bin/osascript", "-e", 'on run argv\n'
+            'display alert "Taiyi 无法启动" message (item 1 of argv) as critical\n'
+            'end run', message,
+        ], check=False)
+
+
+def main() -> int:
+    try:
+        server = _create_server(_support_dir())
+    except LaunchError as exc:
+        _report_failure(str(exc))
+        return 1
+    except Exception as exc:
+        # YAML parser errors can include the entire line containing an API key.
+        _report_failure(f"请检查配置和数据目录的读写权限。错误类型为 {type(exc).__name__}。")
+        return 1
+
+    with server:
+        # make_server has bound and activated our own socket at this point.
+        url = f"http://127.0.0.1:{server.server_port}/"
+        previous = signal.signal(signal.SIGTERM, signal.default_int_handler)
         try:
-            from taiyi.cli import _render_config
-
-            defaults = {
-                "base_dir": str(support), "host": "127.0.0.1", "port": 8080,
-                "auth_tokens": "[]", "executor": "mock",
-                "sandbox_dir": str(support / "sandbox"), "sandbox_backend": "local",
-                "max_rounds": 1, "mode": "agent", "provider": "offline",
-                "base_url": None, "model": None, "api_key": None,
-                "api_key_env": None, "log_level": "info",
-            }
-            cfg_path.write_text(_render_config(defaults), encoding="utf-8")
-        except Exception:
-            pass  # config file is a convenience; defaults still run
-
-    # base_dir must be writable — never inside the read-only .app bundle.
-    if not cfg.base_dir:
-        cfg.base_dir = str(support)
-
-    gw = build_gateway_from_config(cfg)
-    app = GatewayApp(gw, auth=AuthPolicy(tuple(cfg.auth_tokens)))
-    app.config_path = str(cfg_path)
-
-    static_dir = str(base / "web" / "dist")
-    if not Path(static_dir).is_dir():
-        static_dir = None
-
-    host = cfg.host or "127.0.0.1"
-    port = int(cfg.port or 8080)
-    url = f"http://{host}:{port}/"
-
-    try:
-        server = make_server(app, host=host, port=port, static_dir=static_dir)
-    except OSError:
-        # Port already in use — assume a Taiyi is already running and just open it.
-        webbrowser.open(url)
-        return 0
-
-    def _open_when_up():
-        time.sleep(1.2)
-        webbrowser.open(url)
-
-    threading.Thread(target=_open_when_up, daemon=True).start()
-    print(f"Taiyi listening on {url}  (data in {support})")
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+            if os.environ.get("TAIYI_NO_BROWSER") != "1":
+                threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            signal.signal(signal.SIGTERM, previous)
     return 0
 
 
 if __name__ == "__main__":
+    if not getattr(sys, "frozen", False):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
     sys.exit(main())
