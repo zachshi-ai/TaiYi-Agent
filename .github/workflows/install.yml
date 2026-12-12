@@ -85,3 +85,13 @@ jobs:
             dist/Taiyi.dmg
             dist/SHA256SUMS
           if-no-files-found: error
+
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and replace the container with a persistent test volume
+        run: bash deploy/smoke_container.sh

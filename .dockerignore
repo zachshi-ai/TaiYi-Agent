@@ -1,0 +1,17 @@
+**
+!pyproject.toml
+!setup.py
+!README.md
+!LICENSE
+!src/
+!src/taiyi/
+!src/taiyi/**
+!web/
+!web/dist/
+!web/dist/**
+**/__pycache__/
+**/*.pyc
+**/.env*
+**/taiyi.yaml
+**/*.db
+**/*.jsonl

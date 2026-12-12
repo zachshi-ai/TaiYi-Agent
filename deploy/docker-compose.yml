@@ -3,20 +3,26 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    image: taiyi:latest
+    image: taiyi:local
     ports:
-      - "8080:8080"
+      - "127.0.0.1:${TAIYI_HOST_PORT:-8080}:8080"
     environment:
-      TAIYI_HOST: "0.0.0.0"
-      TAIYI_PORT: "8080"
-      TAIYI_BASE_DIR: "/data"
-      # TAIYI_AUTH_TOKENS: "your-secret-token"   # uncomment to require auth
-      # TAIYI_EXECUTOR: "sandbox"                 # real execution (governed)
+      TAIYI_AUTH_TOKENS: "${TAIYI_AUTH_TOKENS:?Set a private bearer token before starting Taiyi}"
+      TAIYI_PROVIDER: "${TAIYI_PROVIDER:-offline}"
+      TAIYI_BASE_URL: "${TAIYI_BASE_URL:-}"
+      TAIYI_MODEL: "${TAIYI_MODEL:-}"
+      TAIYI_API_KEY: "${TAIYI_API_KEY:-}"
+      TAIYI_EXECUTOR: "mock"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    stop_grace_period: 30s
     volumes:
       - taiyi-data:/data
-      # Mount a custom config and point the command at it:
-      # - ./taiyi.yaml:/etc/taiyi/taiyi.yaml:ro
-    # command: ["serve", "--config", "/etc/taiyi/taiyi.yaml"]
 
 volumes:
   taiyi-data:
