@@ -109,3 +109,13 @@ def test_openpyxl_can_read_sheet_when_available():
     assert sheet["B2"].number_format == "0.000"
     assert sheet["C2"].data_type == "s"
     assert list(sheet.values)[1] == ("001", 9.25, "=1+2", "123456789012345678")
+
+
+def test_docx_quoted_evidence_preserves_literal_text_without_markdown_fences():
+    report = "# 报告\n````\n# **证据**\n```\n| A | B |\n|---|---|\n````\n## 结论"
+    name, data = to_office("复核.md", report)
+    doc = _parts(data)["word/document.xml"]
+    assert len(doc.findall(".//{*}pStyle")) == 2 and not doc.findall(".//{*}tbl")
+    assert extract(name, data)[1].splitlines() == [
+        "报告", "# **证据**", "```", "| A | B |", "|---|---|", "结论",
+    ]

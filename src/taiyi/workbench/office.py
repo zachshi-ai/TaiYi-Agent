@@ -128,18 +128,20 @@ def _cells(line: str) -> list[str]:
 def _word_table(xml: _Xml, lines: list[str], index: int, headers: list[str], rules: list[str]) -> int:
     if len(headers) > 63:
         raise ValueError("Word 表格最多支持 63 列")
-    width = 9600 // len(headers)
+    # Reserve room for the actual task while keeping dates and source lines together.
+    widths = ([4600, 1450, 2100, 1450] if headers == ["行动项原文", "负责人", "期限", "来源"]
+              else [9600 // len(headers)] * len(headers))
     borders = "".join(f'<w:{side} w:val="single" w:sz="4" w:color="CEDDE4"/>'
                       for side in ("top", "left", "bottom", "right", "insideH", "insideV"))
     xml.add('<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/>'
             f'<w:tblBorders>{borders}</w:tblBorders></w:tblPr><w:tblGrid>')
-    xml.add(f'<w:gridCol w:w="{width}"/>' * len(headers) + "</w:tblGrid>")
+    xml.add("".join(f'<w:gridCol w:w="{width}"/>' for width in widths) + "</w:tblGrid>")
 
     def row(cells, header=False):
         xml.add("<w:tr>")
         if header:
             xml.add("<w:trPr><w:tblHeader/></w:trPr>")
-        for value, rule in zip(cells, rules):
+        for value, rule, width in zip(cells, rules, widths):
             xml.add(f'<w:tc><w:tcPr><w:tcW w:w="{width}" w:type="dxa"/>')
             if header:
                 xml.add('<w:shd w:val="clear" w:fill="17465A"/>')
@@ -170,8 +172,24 @@ def _docx(content: str, markdown: bool) -> bytes:
     xml = _Xml()
     xml.add(f'<w:document xmlns:w="{_WORD}"><w:body>')
     i = 0
+    fence = ""
     while i < len(lines):
         line = lines[i]
+        if markdown and fence:
+            i += 1
+            if line.strip() == fence:
+                fence = ""
+                continue
+            # Preserve raw search snippets without interpreting their Markdown.
+            xml.add('<w:p><w:pPr><w:shd w:fill="F0F5F6"/><w:spacing w:after="60"/>'
+                    '<w:ind w:left="120" w:right="120"/></w:pPr>')
+            _runs(xml, line, False)
+            xml.add("</w:p>")
+            continue
+        if markdown and (start := re.fullmatch(r"(`{3,})[A-Za-z0-9_+.-]*", line.strip())):
+            fence = start[1]
+            i += 1
+            continue
         if markdown and "|" in line and i + 1 < len(lines) and "|" in lines[i + 1]:
             rules = _cells(lines[i + 1])
             if rules and all(_DIVIDER.fullmatch(rule) for rule in rules):
