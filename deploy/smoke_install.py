@@ -1,0 +1,76 @@
+"""Run with a clean venv's Python after installing the wheel, without pytest or Node."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from urllib.request import ProxyHandler, Request, build_opener
+
+CLI = Path(sys.executable).with_name("taiyi")
+ENV = {k: v for k, v in os.environ.items() if not k.startswith(("TAIYI_", "PYTHON"))}
+HTTP = build_opener(ProxyHandler({}))
+
+
+@contextmanager
+def gateway(root: Path):
+    log = root / "startup.log"
+    with log.open("w") as out, subprocess.Popen(
+        [CLI, "serve", "--config", "taiyi.yaml", "--port", "0"],
+        cwd=root, env=ENV, stdout=out, stderr=subprocess.STDOUT,
+    ) as proc:
+        try:
+            deadline = time.monotonic() + 30
+            while proc.poll() is None and time.monotonic() < deadline:
+                match = re.search(r"http://127\.0\.0\.1:[1-9]\d*", log.read_text())
+                if match:
+                    yield match.group()
+                    return
+                time.sleep(0.1)
+            raise RuntimeError(f"Gateway did not start. Output: {log.read_text()}")
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=10)
+
+
+def fetch(url, data=None):
+    req = Request(url, data=json.dumps(data).encode() if data is not None else None,
+                  headers={"Content-Type": "application/json"})
+    with HTTP.open(req, timeout=15) as res:
+        assert res.status == 200
+        return res.read(), res.headers.get_content_type()
+
+
+def smoke(root: Path):
+    for args in (["--version"], ["init", "-y"], ["verify-skills"]):
+        subprocess.run([CLI, *args], check=True, cwd=root, env=ENV, timeout=30)
+
+    with gateway(root) as url:
+        assert json.loads(fetch(url + "/healthz")[0])["status"] == "ok"
+        html, mime = fetch(url + "/")
+        assert mime == "text/html" and b'id="root"' in html
+        assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', html.decode())
+        assert {"js", "css"} <= {asset.rsplit(".", 1)[1] for asset in assets}
+        for asset in assets:
+            body, mime = fetch(url + asset)
+            assert body and ("javascript" in mime if asset.endswith(".js") else mime == "text/css")
+        skills = json.loads(fetch(url + "/v1/skills")[0])["skills"]
+        assert "git_safe_commit" in {s["name"] for s in skills if s["runtime_eligible"]}
+        task = json.loads(fetch(url + "/v1/tasks", {"prompt": "commit my changes"})[0])
+        assert (task["state"], task["execution_environment"]) == ("SIMULATED", "mock")
+        fetch(url + "/v1/tasks", {"prompt": "hello", "session_id": "wheel-smoke"})
+    with gateway(root) as url:
+        messages = json.loads(fetch(url + "/v1/sessions/wheel-smoke/messages")[0])["messages"]
+        assert any(m["role"] == "user" for m in messages)
+    print("PASS: installed CLI, UI assets, Skill gates, simulation and restart persistence")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="taiyi smoke ") as directory:
+        smoke(Path(directory))

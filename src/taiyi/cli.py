@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
+from taiyi import __version__
 from taiyi.config import load_config
 from taiyi.gateway import AuthPolicy, GatewayApp, build_gateway, build_gateway_from_config
 from taiyi.gateway.server import make_server
@@ -45,9 +47,18 @@ def _run(args) -> int:
     return 0 if ctx.state.value in ("COMPLETED", "SIMULATED", "NEEDS_REVIEW") else 1
 
 
-def _serve(args) -> int:
-    from pathlib import Path
+def bundled_ui() -> Path:
+    """Resolve packaged assets first. Editable installs use the Vite output."""
+    package = Path(__file__).resolve().parent
+    dist = package / "_web"
+    if package.parent.name == "src" and not dist.is_dir():
+        dist = package.parents[1] / "web" / "dist"
+    if not (dist / "index.html").is_file():
+        raise FileNotFoundError("Missing Taiyi web UI. Reinstall Taiyi or specify --static-dir.")
+    return dist
 
+
+def _serve(args) -> int:
     if getattr(args, "config", None):
         cfg = load_config(args.config)
         gw = build_gateway_from_config(cfg)
@@ -62,17 +73,13 @@ def _serve(args) -> int:
     else:
         app = GatewayApp(build_gateway(base_dir=args.base_dir), auth=AuthPolicy(tuple(args.token or ())))
         host = args.host or "127.0.0.1"
-        port = args.port or 8080
+        port = args.port if args.port is not None else 8080
         static_dir = args.static_dir
-    # Default to the bundled web UI build if nothing specified and it exists.
-    if not static_dir:
-        bundled = Path(__file__).resolve().parents[2] / "web" / "dist"
-        if bundled.is_dir():
-            static_dir = str(bundled)
+    static_dir = static_dir or str(bundled_ui())
     server = make_server(app, host=host, port=port, static_dir=static_dir)
-    where = f"http://{host}:{port}"
+    where = f"http://{host}:{server.server_port}"
     ui = f"  web UI: {where}/" if static_dir else ""
-    print(f"taiyi gateway listening on {where}{ui}  (auth {'on' if app.auth.enabled else 'off'})")
+    print(f"taiyi gateway listening on {where}{ui}  (auth {'on' if app.auth.enabled else 'off'})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -304,6 +311,7 @@ def _init(args) -> int:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="taiyi", description="Taiyi / The One — Agent OS")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     run = sub.add_parser("run", help="run a single task")
