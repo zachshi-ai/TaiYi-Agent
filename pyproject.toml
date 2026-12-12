@@ -25,11 +25,12 @@ dev = [
     # The test suite exercises the real OpenAI-compatible adapter and router.
     # Keep a clean `pip install -e .[dev]` sufficient for CI.
     "httpx>=0.27",
+    "pypdf>=6.21.4,<7",
 ]
 # Live LLM provider adapter. Adds httpx for the OpenAI-compatible provider
 # (Ollama / DeepSeek / 智谱 / Moonshot / OpenAI / …). The core stays zero-dependency
 # (PyYAML only); this is opt-in via `pip install -e ".[live]"`.
-live = ["httpx>=0.27"]
+live = ["httpx>=0.27", "pypdf>=6.21.4,<7"]
 
 [tool.setuptools]
 include-package-data = false
