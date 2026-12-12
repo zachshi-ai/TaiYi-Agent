@@ -1,286 +1,226 @@
-import { useEffect, useState } from "react";
-import { api, getToken, setToken } from "../api";
+import { useState } from "react";
+import { api, type GatewayConfig } from "../api";
 
-// Ollama is a local service — it needs no API key, so hide the key field for it.
-const NO_KEY_PROVIDERS = new Set(["offline", "ollama"]);
+interface Props {
+  config: GatewayConfig;
+  onReload: (config: GatewayConfig) => void;
+}
 
-export default function Config() {
-  const [config, setConfig] = useState<any>(null);
-  const [provider, setProvider] = useState("offline");
-  const [model, setModel] = useState("");
-  const [qualityModel, setQualityModel] = useState("");
-  const [balancedModel, setBalancedModel] = useState("");
-  const [efficiencyModel, setEfficiencyModel] = useState("");
-  const [baseUrl, setBaseUrl] = useState("");
-  const [apiKey, setApiKey] = useState("");
-  const [runtimeMode, setRuntimeMode] = useState("agent");
-  const [operatingMode, setOperatingMode] = useState("balanced");
-  const [token, setTokenInput] = useState(getToken());
-  const [saved, setSaved] = useState("");
-  const [error, setError] = useState("");
-  const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<any>(null);
-
-  const load = async () => {
-    try {
-      const c = await api.getConfig();
-      setConfig(c);
-      setProvider(c.provider?.replace(/^live:/, "") || "offline");
-      setModel(c.model || "");
-      setQualityModel(c.quality_model || "");
-      setBalancedModel(c.balanced_model || "");
-      setEfficiencyModel(c.efficiency_model || "");
-      setBaseUrl(c.base_url || "");
-      setRuntimeMode(c.runtime_mode || c.mode || "agent");
-      setOperatingMode(c.operating_mode || "balanced");
-      setApiKey(""); // never echo the stored value; user re-types to change
-      setError("");
-    } catch (e: any) {
-      setError(e.message);
-    }
-  };
-
-  useEffect(() => {
-    load();
-  }, []);
-
-  const needsKey = !NO_KEY_PROVIDERS.has(provider);
-
-  const buildUpdates = () => {
-    const updates: Record<string, any> = {
-      provider,
-      runtime_mode: runtimeMode,
-      operating_mode: operatingMode,
-      quality_model: qualityModel,
-      balanced_model: balancedModel,
-      efficiency_model: efficiencyModel,
-    };
-    if (model) updates.model = model;
-    if (baseUrl) updates.base_url = baseUrl;
-    if (needsKey) {
-      // empty string signals "clear the key"; only send if user typed something
-      updates.api_key = apiKey || "";
-    }
-    return updates;
-  };
-
-  const save = async () => {
-    setError("");
-    setSaved("");
-    setTestResult(null);
-    try {
-      const r = await api.putConfig(buildUpdates());
-      setSaved(`已写入 ${r.config_path}。需重启 taiyi 生效。`);
-    } catch (e: any) {
-      setError(e.message);
-    }
-  };
-
-  const test = async () => {
-    setError("");
-    setSaved("");
-    setTesting(true);
-    setTestResult(null);
-    try {
-      const r = await api.testConfig({
-        provider,
-        base_url: baseUrl,
-        model: model || null,
-        api_key: needsKey ? apiKey : null,
-      });
-      setTestResult(r);
-    } catch (e: any) {
-      setTestResult({ ok: false, error: e.message });
-    } finally {
-      setTesting(false);
-    }
-  };
-
-  const saveToken = () => {
-    setToken(token);
-    setSaved("鉴权 token 已保存到浏览器。");
-  };
-
-  const writable = config?.writable_fields || [];
-
+export default function Config({ config, onReload }: Props) {
   return (
     <div>
       <h1>配置</h1>
-      <p className="subtitle">
-        修改配置写回 taiyi.yaml，需重启生效（治理与技能集只读加载，运行时不热切换）。
-      </p>
-      {error && <div className="error">{error}</div>}
-      {saved && <div className="notice">{saved}</div>}
+      <p className="subtitle">修改文件后需重启太一。环境变量和启动参数会覆盖文件中的对应设置。</p>
+      <section className="card">
+        <h2 style={{ marginTop: 0 }}>当前运行状态</h2>
+        <div className="row">
+          <span className="badge">{config.executor === "mock" ? "模拟执行" : "真实执行"}</span>
+          <span className="badge">{config.runtime_mode}</span>
+          <span className="badge">{config.operating_mode}</span>
+          <span className="badge">{config.provider}</span>
+          {config.model && <span className="badge">{config.model}</span>}
+          {config.base_url && <span className="mono">{config.base_url}</span>}
+        </div>
+        <p className="muted">
+          数据目录　{config.base_dir || "内存"} · API 密钥{config.api_key_set ? "已设置" : "未设置"}
+        </p>
+        <div className="row">
+          <span className="muted">独立验证</span>
+          {config.validation_authorities.length === 0 ? (
+            <span className="badge warn">未配置（仅内部检查）</span>
+          ) : config.validation_authorities.map((a) => (
+            <span className="badge ok" key={a.name + a.environment}>
+              {a.name} · {a.environment} · {a.network_access ? "网络只读" : "本地只读"}
+              {a.expected_login && ` · 预期账号 ${a.expected_login}`}
+            </span>
+          ))}
+        </div>
+      </section>
 
-      {config && (
-        <div className="card">
-          <h2 style={{ marginTop: 0 }}>当前运行状态</h2>
-          <div className="mono">
-            runtime: <span className="badge">{config.runtime_mode || config.mode}</span>　
-            operating: <span className="badge">{config.operating_mode || "balanced"}</span>　
-            provider: <span className="badge">{config.provider}</span>　
-            model: <span className="badge">{config.model || "默认"}</span>　
-            {config.base_url && <span>base_url: {config.base_url}</span>}
-          </div>
-          <p className="muted" style={{ marginTop: 8 }}>
-            config_path: {config.config_path || "(无配置文件)"} · base_dir: {config.base_dir || "(内存)"}
-            {config.api_key_set != null && ` · api_key: ${config.api_key_set ? "已设置" : "未设置"}`}
-          </p>
-          <div className="row" style={{ marginTop: 8 }}>
-            <span className="muted">独立权威检查:</span>
-            {(config.validation_authorities || []).length === 0 ? (
-              <span className="badge warn">未配置（仅 Harness 检查）</span>
-            ) : (
-              config.validation_authorities.map((authority: any) => (
-                <span
-                  className="badge ok"
-                  key={`${authority.name}:${authority.environment}`}
-                  title="验证器只读，不信任执行器的成功文本"
-                >
-                  {authority.name} · {authority.environment} ·
-                  {authority.network_access ? " 网络只读" : " 本地只读"}
-                  {authority.expected_login ? ` · 预期账号 ${authority.expected_login}` : ""}
-                </span>
-              ))
-            )}
-          </div>
+      {config.config_path && config.saved ? (
+        <ModelForm initial={config.saved} path={config.config_path} onReload={onReload} />
+      ) : config.config_path ? (
+        <div className="notice">无法读取配置文件，请检查文件格式与权限。当前运行不受影响。</div>
+      ) : (
+        <div className="notice">
+          当前配置只读。如需在网页中修改，请先用 <code>taiyi init</code> 创建配置文件，
+          再用 <code>taiyi serve --config taiyi.yaml</code> 启动。
         </div>
       )}
+    </div>
+  );
+}
 
-      <div className="card">
-        <h2 style={{ marginTop: 0 }}>LLM 配置</h2>
-        <div className="row" style={{ marginBottom: 10 }}>
-          <label>执行形态</label>
-          <select value={runtimeMode} onChange={(e) => setRuntimeMode(e.target.value)}>
-            <option value="agent">agent (ReAct)</option>
-            <option value="workflow">workflow (plan-once)</option>
+type Settings = NonNullable<GatewayConfig["saved"]>;
+const routes = [
+  ["quality_model", "质量"],
+  ["balanced_model", "平衡"],
+  ["efficiency_model", "效率"],
+] as const;
+
+function ModelForm({ initial, path, onReload }: {
+  initial: Settings;
+  path: string;
+  onReload: Props["onReload"];
+}) {
+  const [draft, setDraft] = useState(initial);
+  const [apiKey, setApiKey] = useState("");
+  const [clearKey, setClearKey] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState<"save" | "test" | null>(null);
+
+  const live = draft.provider !== "offline";
+  const needsKey = draft.provider === "openai_compat";
+  const managed = initial.api_key_managed;
+  const endpointChanged = draft.provider !== initial.provider ||
+    (draft.base_url || "").trim() !== (initial.base_url || "");
+  const replacingSecret = initial.api_key_set && !managed && endpointChanged && !apiKey.trim();
+  const needsUrl = live && !managed && !draft.base_url?.trim();
+
+  const changeProvider = (provider: string) => {
+    const original = provider === initial.provider;
+    setDraft({
+      ...draft, provider,
+      base_url: original ? initial.base_url : provider === "ollama" ? "http://localhost:11434/v1" : "",
+      model: original ? initial.model : "",
+      quality_model: original ? initial.quality_model : "",
+      balanced_model: original ? initial.balanced_model : "",
+      efficiency_model: original ? initial.efficiency_model : "",
+    });
+    setApiKey("");
+    setClearKey(false);
+  };
+
+  const submit = async (action: "save" | "test") => {
+    if (pending) return;
+    setPending(action);
+    setError("");
+    setMessage("");
+    try {
+      if (action === "test") {
+        const result = await api.testConfig({
+          provider: draft.provider, base_url: draft.base_url?.trim(),
+          model: draft.model?.trim() || null, api_key: needsKey ? apiKey.trim() : null,
+        });
+        if (result.ok) setMessage(`连接成功 · ${result.model || draft.provider}`);
+        else setError(result.error || "连接失败");
+        return;
+      }
+      const updates: Record<string, string | null> = {
+        runtime_mode: draft.runtime_mode,
+        operating_mode: draft.operating_mode,
+        model: draft.model?.trim() || "",
+      };
+      for (const [key] of routes) updates[key] = draft[key]?.trim() || "";
+      if (!managed) {
+        updates.provider = draft.provider;
+        updates.base_url = draft.base_url?.trim() || "";
+        if (needsKey && apiKey.trim()) updates.api_key = apiKey.trim();
+        else if (clearKey) updates.api_key = null;
+      }
+      await api.putConfig(updates);
+      setApiKey("");
+      setClearKey(false);
+      try {
+        const current = await api.getConfig();
+        onReload(current);
+        if (current.saved) setDraft(current.saved);
+        setMessage("已保存到配置文件。请重启太一并刷新页面。");
+      } catch {
+        setError("文件已保存，但无法读取最新配置。请刷新页面。");
+      }
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setPending(null);
+    }
+  };
+
+  return (
+    <section className="card">
+      <h2 style={{ marginTop: 0 }}>配置文件</h2>
+      <p className="subtitle">{path}</p>
+      <fieldset disabled={!!pending} onChange={() => { setMessage(""); setError(""); }}>
+        <div className="row service-selects">
+          <label htmlFor="runtime">运行方式</label>
+          <select id="runtime" value={draft.runtime_mode} onChange={e => setDraft({ ...draft, runtime_mode: e.target.value })}>
+            <option value="agent">Agent（ReAct）</option>
+            <option value="workflow">工作流（一次规划）</option>
           </select>
-          <label style={{ marginLeft: 16 }}>默认运行策略</label>
-          <select value={operatingMode} onChange={(e) => setOperatingMode(e.target.value)}>
+          <label htmlFor="mode">默认策略</label>
+          <select id="mode" value={draft.operating_mode}
+            onChange={e => setDraft({ ...draft, operating_mode: e.target.value as Settings["operating_mode"] })}>
             <option value="quality">质量优先</option>
-            <option value="balanced">平衡（默认）</option>
+            <option value="balanced">平衡</option>
             <option value="efficiency">效率优先</option>
           </select>
-          <label style={{ marginLeft: 16 }}>协议</label>
-          <select value={provider} onChange={(e) => setProvider(e.target.value)}>
-            <option value="offline">offline（离线，零 token）</option>
-            <option value="ollama">ollama（本地，无需 key）</option>
-            <option value="openai_compat">openai_compat（DeepSeek/智谱/OpenAI…）</option>
+          <label htmlFor="provider">模型服务</label>
+          <select id="provider" disabled={managed} value={draft.provider} onChange={e => changeProvider(e.target.value)}>
+            <option value="offline">离线规则</option>
+            <option value="ollama">Ollama</option>
+            <option value="openai_compat">OpenAI 兼容接口</option>
           </select>
         </div>
-
-        {provider !== "offline" && (
+        {!live && <p className="muted">离线时由规则规划任务，接入模型后才会使用所选的运行方式。</p>}
+        {managed && <p className="muted">服务地址或密钥由环境变量管理，请在部署环境中修改。</p>}
+        {live && (
           <>
-            <div className="row" style={{ marginBottom: 10 }}>
-              <label>baseURL</label>
-              <input
-                type="text"
-                placeholder={provider === "ollama" ? "http://localhost:11434/v1" : "https://api.deepseek.com/v1"}
-                value={baseUrl}
-                onChange={(e) => setBaseUrl(e.target.value)}
-                style={{ flex: 1 }}
-              />
+            <div className="row">
+              <label htmlFor="url">服务地址</label>
+              <input id="url" type="text" value={draft.base_url || ""} disabled={managed}
+                placeholder={needsKey ? "https://api.deepseek.com/v1" : "http://localhost:11434/v1"}
+                onChange={e => {
+                  setDraft({ ...draft, base_url: e.target.value });
+                  setApiKey("");
+                  setClearKey(false);
+                }} />
             </div>
-            <div className="row" style={{ marginBottom: 10 }}>
-              <label>model</label>
-              <input
-                type="text"
-                placeholder={provider === "ollama" ? "qwen2.5:7b" : "deepseek-chat"}
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                style={{ flex: 1 }}
-              />
+            <div className="row">
+              <label htmlFor="model">默认模型</label>
+              <input id="model" type="text" value={draft.model || ""}
+                placeholder={needsKey ? "deepseek-chat" : "qwen2.5:7b"}
+                onChange={e => setDraft({ ...draft, model: e.target.value })} />
             </div>
-            <div style={{ marginBottom: 10 }}>
-              <p className="muted" style={{ fontSize: 12, margin: "0 0 6px" }}>
-                三档模型路由（留空时回退到上面的默认 model，并在任务证据中标记 fallback）
-              </p>
+            {needsKey && !managed && (
               <div className="row">
-                <label>质量</label>
-                <input
-                  type="text"
-                  placeholder="最强胜任模型"
-                  value={qualityModel}
-                  onChange={(e) => setQualityModel(e.target.value)}
-                  style={{ flex: 1 }}
-                />
-                <label>平衡</label>
-                <input
-                  type="text"
-                  placeholder="自适应模型"
-                  value={balancedModel}
-                  onChange={(e) => setBalancedModel(e.target.value)}
-                  style={{ flex: 1 }}
-                />
-                <label>效率</label>
-                <input
-                  type="text"
-                  placeholder="最快胜任模型"
-                  value={efficiencyModel}
-                  onChange={(e) => setEfficiencyModel(e.target.value)}
-                  style={{ flex: 1 }}
-                />
+                <label htmlFor="key">API 密钥</label>
+                <input id="key" type="password" autoComplete="off" value={apiKey}
+                  placeholder={initial.api_key_set && !endpointChanged ? "已设置，留空保留原密钥" : "输入当前服务的密钥"}
+                  onChange={e => { setApiKey(e.target.value); setClearKey(false); }} />
               </div>
+            )}
+            <p className="muted">各策略可单独指定模型，留空使用默认模型。</p>
+            <div className="row">
+              {routes.map(([key, label]) => (
+                <label className="row route" key={key}>{label}
+                  <input type="text" value={draft[key] || ""} placeholder="默认模型"
+                    onChange={e => setDraft({ ...draft, [key]: e.target.value })} />
+                </label>
+              ))}
             </div>
-            {needsKey && (
-              <div className="row" style={{ marginBottom: 10 }}>
-                <label>apiKey</label>
-                <input
-                  type="password"
-                  placeholder={config?.api_key_set ? "（已设置，留空保持不变）" : "sk-..."}
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  style={{ flex: 1 }}
-                />
-              </div>
-            )}
-            {provider === "ollama" && (
-              <p className="muted" style={{ fontSize: 12, margin: "0 0 10px" }}>
-                Ollama 是本地服务，无需 API key。先确保已 <code>ollama serve</code> 并 <code>ollama pull &lt;模型&gt;</code>。
-              </p>
-            )}
+            {needsKey && !managed && <p className="muted">测试连接仅使用本次输入的密钥。</p>}
           </>
         )}
-
-        <div className="muted" style={{ marginBottom: 10, fontSize: 12 }}>
-          可写字段: {writable.join(", ")}
-        </div>
-        <div className="row gap">
-          <button onClick={save}>保存配置（写回 taiyi.yaml）</button>
-          {provider !== "offline" && (
-            <button className="secondary" onClick={test} disabled={testing || !baseUrl}>
-              {testing ? "测试中…" : "测试连接"}
+        {initial.api_key_set && !managed && !apiKey.trim() && (
+          <label className="row">
+            <input type="checkbox" checked={clearKey} onChange={e => setClearKey(e.target.checked)} />
+            {replacingSecret ? "已切换服务，确认保存时清除旧密钥" : "保存时清除文件中的密钥"}
+          </label>
+        )}
+        <div className="row">
+          <button onClick={() => submit("save")} disabled={needsUrl || (replacingSecret && !clearKey)}>
+            {pending === "save" ? "保存中…" : "保存配置"}
+          </button>
+          {live && !managed && (
+            <button className="secondary" onClick={() => submit("test")} disabled={needsUrl || (needsKey && initial.api_key_set && !apiKey.trim())}>
+              {pending === "test" ? "测试中…" : "测试连接"}
             </button>
           )}
         </div>
-        <p className="muted" style={{ fontSize: 12, marginTop: 8 }}>
-          不会自动保存——改完点「保存配置」写回文件，再重启 taiyi 生效。
-        </p>
-        {saved && <div className="notice" style={{ marginTop: 10 }}>{saved}</div>}
-        {error && <div className="error" style={{ marginTop: 10 }}>{error}</div>}
-        {testResult && (
-          <div className={testResult.ok ? "notice" : "error"} style={{ marginTop: 10 }}>
-            {testResult.ok
-              ? `✓ 连接成功${testResult.model ? `（模型: ${testResult.model}）` : ""}${testResult.reply ? ` · 回复: ${testResult.reply}` : ""}`
-              : `✗ ${testResult.error}`}
-          </div>
-        )}
-      </div>
-
-      <div className="card">
-        <h2 style={{ marginTop: 0 }}>鉴权</h2>
-        <div className="row" style={{ marginBottom: 10 }}>
-          <label>Bearer token</label>
-          <input type="password" placeholder="（无 auth 时留空）" value={token} onChange={(e) => setTokenInput(e.target.value)} style={{ flex: 1 }} />
-          <button className="secondary" onClick={saveToken}>保存到浏览器</button>
-        </div>
-        <p className="muted" style={{ fontSize: 12 }}>仅存于浏览器 localStorage，用于调用 API 时的 Authorization 头。</p>
-      </div>
-
-      <div className="notice">
-        需要 live 依赖：首次使用前请 <code>pip install -e ".[live]"</code>（装 httpx）。
-        配置写回后重启 taiyi 生效——治理与技能集只在启动时加载，运行时不热切换。
-      </div>
-    </div>
+      </fieldset>
+      {error && <div role="alert" className="error">{error}</div>}
+      {message && <div role="status" className="run-info">{message}</div>}
+    </section>
   );
 }

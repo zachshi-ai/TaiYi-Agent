@@ -7,10 +7,10 @@
   --surface: #ffffff;
   --surface-alt: #f0ede5;
   --text: #1f2a26;
-  --text-muted: #6b7a74;
+  --text-muted: #586a62;
   --border: #e0dbd0;
   --danger: #b04a3f;
-  --warn: #c97b3f;
+  --warn: #904610;
   --ok: #2f6f5e;
   --radius: 10px;
   --shadow: 0 1px 3px rgba(31, 42, 38, 0.08);
@@ -31,7 +31,7 @@ body {
 
 .app {
   display: grid;
-  grid-template-columns: 220px 1fr;
+  grid-template-columns: 220px minmax(0, 1fr);
   min-height: 100vh;
 }
 
@@ -304,7 +304,7 @@ th {
 
 @media (max-width: 720px) {
   .app {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .sidebar {
     border-right: 0;
@@ -314,6 +314,50 @@ th {
     padding: 20px 16px;
   }
   .mode-switch {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
+}
+
+.connect {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+.connect .card { width: min(100%, 390px); padding: 28px; }
+.connect .brand { margin: 0 0 28px; }
+.connect input, .connect button { width: 100%; }
+.connect button { margin-top: 16px; }
+.signout { margin-top: auto; }
+.main { min-width: 0; overflow-wrap: anywhere; }
+.row input, .row select { min-width: 0; max-width: 100%; }
+.row input[type="text"], .row input[type="password"] { min-width: min(100%, 140px); }
+fieldset { border: 0; padding: 0; min-width: 0; margin: 0; }
+.notice a, .subtitle a { color: var(--primary-dark); }
+.run-info {
+  background: #e3f0ec;
+  color: var(--primary-dark);
+  padding: 11px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.starter { padding: 20px 0 10px; }
+fieldset > .row { margin: 0 0 14px; }
+fieldset input:not([type="checkbox"]) { flex: 1; }
+fieldset .route { flex: 1 1 190px; }
+
+@media (max-width: 1060px) {
+  .service-selects { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+}
+@media (max-width: 720px) {
+  .app { grid-template-rows: auto 1fr; }
+  .sidebar {
+    display: grid;
+    grid-template-columns: repeat(5, auto);
+    align-items: center;
+    padding: 12px;
+  }
+  .sidebar .brand { grid-column: 1 / 5; margin-bottom: 8px; }
+  .sidebar .navlink { grid-row: 2; font-size: 12px; text-align: center; padding: 9px 2px; }
+  .sidebar .signout { grid-area: 1 / 5; font-size: 12px; margin: 0; padding: 6px; }
 }

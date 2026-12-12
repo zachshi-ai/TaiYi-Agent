@@ -1,24 +1,58 @@
-// Thin fetch wrapper for the taiyi gateway. Same-origin in production (the
-// gateway serves this UI), so no base URL or CORS needed. Auth token is read
-// from localStorage so a user can set it once and have it apply to all calls.
+// Never migrate a legacy bearer token into a new session.
+const tokenKey = "taiyi_token";
+let sessionToken = "";
+try {
+  localStorage.removeItem(tokenKey);
+  sessionToken = sessionStorage.getItem(tokenKey) || "";
+} catch { /* Storage disabled. Keep credentials in memory only. */ }
 
-export function getToken(): string {
-  return localStorage.getItem("taiyi_token") || "";
+export const getToken = () => sessionToken;
+
+export function setToken(token: string) {
+  sessionToken = token;
+  try {
+    if (token) sessionStorage.setItem(tokenKey, token);
+    else sessionStorage.removeItem(tokenKey);
+  } catch { /* In-memory fallback. */ }
 }
 
-export function setToken(t: string) {
-  if (t) localStorage.setItem("taiyi_token", t);
-  else localStorage.removeItem("taiyi_token");
+export class Unauthorized extends Error {}
+
+export type OperatingMode = "quality" | "balanced" | "efficiency";
+interface ModelSettings {
+  runtime_mode: string;
+  operating_mode: OperatingMode;
+  provider: string;
+  executor: string;
+  model: string | null;
+  quality_model: string | null;
+  balanced_model: string | null;
+  efficiency_model: string | null;
+  base_url: string | null;
+  api_key_set: boolean;
 }
 
-async function req(path: string, opts: RequestInit = {}): Promise<any> {
+export interface GatewayConfig extends ModelSettings {
+  base_dir: string | null;
+  config_path: string | null;
+  validation_authorities: { name: string; environment: string; network_access: boolean; expected_login?: string }[];
+  saved: (ModelSettings & { api_key_managed: boolean }) | null;
+}
+
+async function req(path: string, opts: RequestInit = {}, token = getToken()): Promise<any> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(opts.headers as Record<string, string>),
   };
-  const token = getToken();
   if (token) headers["Authorization"] = `Bearer ${token}`;
-  const resp = await fetch(path, { ...opts, headers });
+  const resp = await fetch(path, { ...opts, headers, cache: "no-store", redirect: "error" });
+  if (resp.status === 401) {
+    if (token === getToken()) {
+      setToken("");
+      window.dispatchEvent(new Event("taiyi:unauthorized"));
+    }
+    throw new Unauthorized();
+  }
   const text = await resp.text();
   let body: any = text;
   try {
@@ -39,7 +73,8 @@ export const api = {
     prompt: string,
     scenario?: string,
     sessionId?: string,
-    operatingMode: "quality" | "balanced" | "efficiency" = "balanced",
+    operatingMode?: OperatingMode,
+    expectedExecutor?: string,
   ) =>
     req("/v1/tasks", {
       method: "POST",
@@ -48,6 +83,7 @@ export const api = {
         scenario,
         session_id: sessionId,
         operating_mode: operatingMode,
+        expected_executor: expectedExecutor,
       }),
     }),
 
@@ -74,7 +110,8 @@ export const api = {
   metricsJson: () => req("/v1/metrics.json"),
 
   // config
-  getConfig: () => req("/v1/config"),
+  getConfig: (token?: string, signal?: AbortSignal): Promise<GatewayConfig> =>
+    req("/v1/config", { signal }, token),
   putConfig: (updates: Record<string, any>) =>
     req("/v1/config", { method: "PUT", body: JSON.stringify(updates) }),
   testConfig: (cfg: Record<string, any>) =>

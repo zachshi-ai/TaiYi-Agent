@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
+import { Link } from "react-router-dom";
+import { api, type GatewayConfig, type OperatingMode } from "../api";
 
 interface Step {
   tool: string;
@@ -59,13 +60,15 @@ interface Session {
   last_ts: number;
 }
 
-export default function Chat() {
+export default function Chat({ config }: { config: GatewayConfig }) {
+  const simulated = config.executor === "mock";
+  const offline = config.provider === "offline";
   const [sessions, setSessions] = useState<Session[]>([]);
   const [sessionId, setSessionId] = useState("s1");
   const [newSession, setNewSession] = useState("");
   const [prompt, setPrompt] = useState("");
   const [scenario, setScenario] = useState("");
-  const [operatingMode, setOperatingMode] = useState<"quality" | "balanced" | "efficiency">("balanced");
+  const [operatingMode, setOperatingMode] = useState<OperatingMode>(config.operating_mode);
   const [messages, setMessages] = useState<{ role: string; content: string }[]>([]);
   const [lastResult, setLastResult] = useState<TaskResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -80,32 +83,21 @@ export default function Chat() {
     }
   };
 
-  const loadMessages = async (id: string) => {
-    try {
-      const d = await api.sessionMessages(id);
-      setMessages(d.messages || []);
-    } catch {
-      setMessages([]);
-    }
-  };
+  useEffect(() => { loadSessions(); }, []);
 
   useEffect(() => {
-    loadSessions();
-    api.getConfig()
-      .then((c) => {
-        if (["quality", "balanced", "efficiency"].includes(c.operating_mode)) {
-          setOperatingMode(c.operating_mode);
-        }
-      })
-      .catch(() => undefined);
-  }, []);
-
-  useEffect(() => {
-    if (sessionId) loadMessages(sessionId);
+    let current = true;
+    setMessages([]);
+    setLastResult(null);
+    setError("");
+    api.sessionMessages(sessionId)
+      .then(d => { if (current) setMessages(d.messages || []); })
+      .catch(() => { if (current) setMessages([]); });
+    return () => { current = false; };
   }, [sessionId]);
 
   const send = async () => {
-    if (!prompt.trim()) return;
+    if (loading || !prompt.trim()) return;
     setLoading(true);
     setError("");
     setLastResult(null);
@@ -115,6 +107,7 @@ export default function Chat() {
         scenario || undefined,
         sessionId,
         operatingMode,
+        config.executor,
       );
       setLastResult(res);
       setMessages((m) => [...m, { role: "user", content: prompt }]);
@@ -134,7 +127,6 @@ export default function Chat() {
     const id = newSession.trim() || `s${Date.now()}`;
     setSessionId(id);
     setNewSession("");
-    setMessages([]);
   };
 
   const contractStatus = lastResult ? acceptanceStatus(lastResult) : null;
@@ -142,11 +134,21 @@ export default function Chat() {
   return (
     <div>
       <h1>对话 / 任务</h1>
-      <p className="subtitle">提交任务，查看每步治理裁决与工具结果。多轮对话按 session 维持上下文。</p>
+      <p className="subtitle">
+        {offline ? "离线规则模式" : `模型 · ${config.model || config.provider}`} · <Link to="/config">查看配置</Link>
+      </p>
+
+      <div className={simulated ? "run-info" : "notice"} style={{ marginBottom: 16 }}>
+        {simulated ? (
+          <><strong>模拟执行</strong>　工具不会修改工作区或向业务系统提交操作。</>
+        ) : (
+          <><strong>真实执行</strong>　通过审批和校验的工具可能修改工作区，请核对任务内容。</>
+        )}
+      </div>
 
       <div className="row" style={{ marginBottom: 14 }}>
-        <select value={sessionId} onChange={(e) => setSessionId(e.target.value)}>
-          {sessions.length === 0 && <option value="s1">s1</option>}
+        <select aria-label="当前会话" disabled={loading} value={sessionId} onChange={(e) => setSessionId(e.target.value)}>
+          {!sessions.some(s => s.session_id === sessionId) && <option value={sessionId}>{sessionId}</option>}
           {sessions.map((s) => (
             <option key={s.session_id} value={s.session_id}>
               {s.session_id} ({s.msg_count})
@@ -155,16 +157,16 @@ export default function Chat() {
         </select>
         <input
           type="text"
-          placeholder="新 session id"
+          placeholder="新会话名称（可选）"
           value={newSession}
           onChange={(e) => setNewSession(e.target.value)}
         />
-        <button className="secondary" onClick={createSession}>
+        <button className="secondary" disabled={loading} onClick={createSession}>
           新建
         </button>
         <input
           type="text"
-          placeholder="scenario (可选)"
+          placeholder="场景（可选）"
           value={scenario}
           onChange={(e) => setScenario(e.target.value)}
           style={{ marginLeft: "auto", width: 180 }}
@@ -172,7 +174,16 @@ export default function Chat() {
       </div>
 
       <div style={{ minHeight: 200, marginBottom: 14 }}>
-        {messages.length === 0 && <p className="muted">还没有消息。</p>}
+        {messages.length === 0 && simulated && offline ? (
+          <div className="starter">
+            <h2>试试第一个任务</h2>
+            <p className="muted">选择示例，发送后查看每一步的执行结果和验收记录。</p>
+            <div className="row">
+              <button className="secondary" onClick={() => setPrompt("用 Git 提交代码")}>模拟提交代码</button>
+              <button className="secondary" onClick={() => setPrompt("生成本周周报")}>生成周报</button>
+            </div>
+          </div>
+        ) : messages.length === 0 && <p className="muted">还没有消息。</p>}
         {messages.map((m, i) => (
           <div key={i} className={`msg ${m.role}`}>
             <div className="role">{m.role}</div>
@@ -205,7 +216,7 @@ export default function Chat() {
           </div>
           {lastResult.state === "SIMULATED" && (
             <div className="notice" style={{ marginTop: 10 }}>
-              本次只完成了无副作用模拟：治理与验收链路已通过，但没有向真实系统交付任何动作。
+              本次为模拟结果，工具没有执行真实操作。
             </div>
           )}
           {lastResult.steps && lastResult.steps.length > 0 && (
@@ -288,18 +299,19 @@ export default function Chat() {
       <div className="row" style={{ marginTop: 8 }}>
         <textarea
           placeholder="输入任务…"
+          disabled={loading}
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) send();
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); }
           }}
         />
       </div>
       <div className="row" style={{ marginTop: 8 }}>
-        <button onClick={send} disabled={loading || !prompt.trim()}>
-          {loading ? "执行中…" : "发送 (⌘↵)"}
+        <button onClick={send} title="Ctrl / ⌘ + Enter" disabled={loading || !prompt.trim()}>
+          {loading ? "执行中…" : "发送"}
         </button>
-        <span className="muted">每步工具调用都经治理 permit 校验 · 本任务使用{modeLabel(operatingMode)}</span>
+        <span className="muted">本任务使用{modeLabel(operatingMode)}</span>
       </div>
     </div>
   );
