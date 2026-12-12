@@ -301,3 +301,42 @@ def test_missing_file_evidence_cannot_publish_fabricated_output(tmp_path):
     result = _wait(app, job, "failed")
     assert not result["outputs"] and not result["answer"]
     _request(app, f"/runs/{job}/artifact", {"name": "错误.md"}, 404)
+
+
+def test_explicit_skill_only_applies_on_selected_turn_and_cannot_elevate_authority(tmp_path):
+    calls = []
+
+    def provider(request):
+        calls.append(json.loads(request.content))
+        return _reply(text="完成")
+
+    app = _app(tmp_path, provider)
+    instructions = "以内部样式 QAGUIDE-52 汇总证据。"
+    source = {"text": "---\nname: review-kit\ndescription: 工作复盘\n---\n" + instructions}
+    item = _request(app, "/skills/preview", source)
+    assert not _request(app, "/info")["skills"]
+    assert _request(app, "/skills/install", source)["skills"] == [item]
+    _request(app, "/skills/install", source, 400)
+    app = _app(tmp_path, provider)
+    assert _request(app, "/info")["skills"] == [item]
+    request = _submission(files=[], skill=item["id"], skill_version=item["version"], prompt="总结一下")
+    for invalid in ({"mode": "local"}, {"skill_version": "stale"}, {"skill": "missing"}):
+        _request(app, "/runs", {**request, **invalid}, 400)
+    job = _request(app, "/runs", request, 202)["id"]
+    assert _wait(app, job)["skill"] == item["id"]
+    assert instructions in calls[0]["messages"][-1]["content"]
+    assert instructions not in calls[0]["messages"][0]["content"]
+    assert all(t["function"]["name"] != item["id"] for t in calls[0]["tools"])
+    _wait(app, _start(app, parent_id=job, files=[], prompt="重新描述"))
+    assert instructions not in json.dumps(calls[1], ensure_ascii=False)
+    _request(app, "/skills/toggle", {"id": item["id"], "enabled": False})
+    _request(app, "/runs", request, 400)
+    assert not _request(app, "/skills/uninstall", {"id": item["id"]})["skills"]
+    assert len(calls) == 2
+
+
+def test_invalid_unicode_in_provider_response_does_not_leave_task_running(tmp_path):
+    app = _app(tmp_path, lambda req: httpx.Response(
+        200, content=json.dumps(_response(text="invalid\ud800")).encode()))
+    run = _wait(app, _start(app, files=[]), "failed")
+    assert run["error"] and not run["answer"]

@@ -95,6 +95,9 @@ def _request(client, url, payload, cancelled):
         msg = choice["message"]
         if not isinstance(msg, dict) or not isinstance(msg.get("content"), (str, type(None))):
             raise ValueError
+        # Escaped, lone UTF-16 surrogates are legal JSON tokens but would make
+        # the final SQLite update fail, leaving an apparently active job.
+        json.dumps(msg, ensure_ascii=False, allow_nan=False).encode("utf-8")
         return msg
     except (AttributeError, KeyError, IndexError, ValueError, TypeError, RecursionError):
         raise RuntimeError("模型响应格式无效，请检查兼容接口") from None
@@ -212,7 +215,7 @@ def run_agent(
     if type(max_rounds) is not int or not 1 <= max_rounds <= 32:
         raise ValueError("模型轮次需在 1 到 32 之间")
     if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 32000:
-        raise ValueError("请填写不超过 32000 字的任务")
+        raise ValueError("任务、附件名称和技能合计不能超过 32000 字")
     if any(not _TOOL_NAME.fullmatch(name) for name in tools):
         raise ValueError("工作台工具名称无效")
     validate_base_url(provider.base_url)

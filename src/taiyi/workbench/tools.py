@@ -37,7 +37,7 @@ def _spec(label: str, description: str, required: list[str], **properties: dict)
     }
 
 
-_FILE = _text("已选文件的完整名称，含相对目录和扩展名")
+_FILE = _text("本次已选文件的完整名称，含扩展名")
 TOOLS: dict[str, dict] = {
     "list_files": _spec("文件清单", "列出本次选中的文件、字符数和行数。", []),
     "read_file": _spec(

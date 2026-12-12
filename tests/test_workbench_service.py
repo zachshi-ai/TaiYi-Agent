@@ -215,3 +215,57 @@ def test_invalid_inputs_do_not_create_jobs_or_leak_capacity():
     assert _request(app, "/runs") == []
     path = _start(app, workflow="outline", files=[_file("a.md", "# 概览")])
     assert "概览" in _finish(app, path)["answer"]
+
+
+def test_recipe_cannot_bypass_a_governance_rule_for_an_enabled_tool(tmp_path):
+    (tmp_path / "search.yaml").write_text("""
+id: workspace.search.deny
+domain: business
+severity: red_line
+scenario: workbench
+applies_to: ["workbench:search"]
+trigger: pre_execution
+check: {type: deterministic, match: tool_only}
+on_fail: {action: block, message: Search is restricted.}
+precedence: 90
+owner: workspace
+""", encoding="utf-8")
+    app = GatewayApp(build_gateway(extra_rules_dirs=(str(tmp_path),)), auth=AuthPolicy(("test-secret",)))
+    info = _request(app, "/install", {"recipe": {
+        "version": 1, "id": "check-plan", "name": "核查计划", "description": "查找项目的上线日期",
+        "steps": [{"tool": "search", "args": {"query": "上线"}}],
+    }})
+    assert "search" in {t["id"] for t in info["tools"] if t["enabled"]}
+    path = _start(app, workflow="check-plan", files=[_file("计划.md", "周五上线")])
+    run = _finish(app, path, "failed")
+    assert "规则" in run["error"] and _tools(run) == ["check-plan"]
+    assert not run["outputs"] and not run["answer"]
+
+
+def test_follow_up_replaces_the_same_file_but_rejects_case_collisions():
+    app = _gateway()
+    path = _start(app, workflow="outline", files=[_file("plan.md", "# Monday")])
+    parent = _finish(app, path)
+    _request(app, "/runs", {"parent_id": parent["id"], "workflow": "outline",
+                            "files": [_file("PLAN.md", "# Friday")]}, status=400)
+    child = _start(app, parent_id=parent["id"], workflow="outline", files=[_file("plan.md", "# Friday")])
+    assert "Friday" in _finish(app, child)["answer"]
+    assert "Monday" in _finish(app, path)["answer"]
+
+
+def test_download_as_office_is_read_only_and_scoped_to_existing_outputs(tmp_path):
+    from taiyi.workbench.documents import extract
+    app = _gateway(tmp_path)
+    path = _start(app, workflow="table", files=[_file("people.csv", "员工,编号\n王琳,0023\n王琳,0023\n")])
+    run = _finish(app, path)
+    _request(app, path + "/office", {"name": "people.csv"}, status=404)
+    for source, target in [("清洗结果-01.csv", "清洗结果-01.xlsx"), ("数据分析.md", "数据分析.docx")]:
+        office = _request(app, path + "/office", {"name": source})
+        assert office["name"] == target
+        _, text = extract(target, base64.b64decode(office["data"], validate=True))
+        assert "员工" in text
+        if target.endswith("xlsx"):
+            assert text.count("0023") == 1
+    assert _request(app, path) == run
+    _request(app, path + "/forget", {})
+    _request(app, path + "/office", {"name": "数据分析.md"}, status=404)
